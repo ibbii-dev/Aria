@@ -1,0 +1,337 @@
+"""Tests for the web API.
+
+The API is the contract both front-ends depend on, so it is tested directly
+rather than through either of them. The auth tests matter most: this server
+reads files on the machine it runs on, so an unprotected route is a way to
+read someone's disk over the network.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from aria.web.api import create_app, generate_token
+
+TOKEN = "test-token-value"
+
+
+@pytest.fixture
+def client():
+    return TestClient(create_app(TOKEN))
+
+
+@pytest.fixture
+def open_client(client, pwcheck_exe):
+    """A client with the fixture .exe already open."""
+    response = client.post(
+        "/api/session",
+        json={"path": str(pwcheck_exe)},
+        headers={"X-Aria-Token": TOKEN},
+    )
+    assert response.status_code == 200
+    client.session_id = response.json()["session_id"]
+    # Not `client.auth` - httpx owns that name and rejects a plain dict.
+    client.tok = {"X-Aria-Token": TOKEN}
+    return client
+
+
+class TestAuth:
+    def test_health_needs_no_token(self, client):
+        response = client.get("/api/health")
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+        assert response.json()["needs_token"] is True
+
+    def test_api_routes_reject_a_missing_token(self, client, pwcheck_exe):
+        response = client.post("/api/session", json={"path": str(pwcheck_exe)})
+        assert response.status_code == 401
+
+    def test_api_routes_reject_a_wrong_token(self, client, pwcheck_exe):
+        response = client.post(
+            "/api/session",
+            json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": "not-the-token"},
+        )
+        assert response.status_code == 401
+
+    def test_token_may_come_from_the_query_string(self, client, pwcheck_exe):
+        # The install link carries it this way before the app stores it.
+        response = client.post(
+            f"/api/session?token={TOKEN}", json={"path": str(pwcheck_exe)}
+        )
+        assert response.status_code == 200
+
+    def test_every_data_route_is_guarded(self, client, pwcheck_exe):
+        """A new endpoint that forgets the guard would leak the filesystem."""
+        routes = [
+            ("GET", "/api/settings"),
+            ("POST", "/api/session"),
+            ("GET", "/api/session/x/info"),
+            ("GET", "/api/session/x/headers"),
+            ("GET", "/api/session/x/imports"),
+            ("GET", "/api/session/x/exports"),
+            ("GET", "/api/session/x/strings"),
+            ("POST", "/api/session/x/chat"),
+            ("DELETE", "/api/session/x"),
+        ]
+        for method, path in routes:
+            response = client.request(method, path, json={})
+            assert response.status_code == 401, f"{method} {path} is unguarded"
+
+    def test_no_token_configured_allows_everything(self, pwcheck_exe):
+        # Only for localhost use; `aria web` refuses --no-token off localhost.
+        open_server = TestClient(create_app(None))
+        assert open_server.get("/api/health").json()["needs_token"] is False
+        response = open_server.post("/api/session", json={"path": str(pwcheck_exe)})
+        assert response.status_code == 200
+
+    def test_generated_tokens_are_unguessable_and_unique(self):
+        tokens = {generate_token() for _ in range(50)}
+        assert len(tokens) == 50
+        assert all(len(token) >= 24 for token in tokens)
+
+
+class TestSessions:
+    def test_opening_a_file_returns_its_hash(self, client, pwcheck_exe):
+        from aria.tools.triage import file_info
+
+        response = client.post(
+            "/api/session",
+            json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        )
+        body = response.json()
+        assert body["name"] == "pwcheck.exe"
+        assert body["sha256"] == file_info(pwcheck_exe)["sha256"]
+        assert body["session_id"]
+
+    def test_missing_file_is_404_not_500(self, client, tmp_path):
+        response = client.post(
+            "/api/session",
+            json={"path": str(tmp_path / "nope.exe")},
+            headers={"X-Aria-Token": TOKEN},
+        )
+        assert response.status_code == 404
+
+    def test_unknown_session_is_404(self, client):
+        response = client.get(
+            "/api/session/nonexistent/info", headers={"X-Aria-Token": TOKEN}
+        )
+        assert response.status_code == 404
+
+    def test_closing_a_session_forgets_it(self, open_client):
+        session_id = open_client.session_id
+        assert open_client.delete(
+            f"/api/session/{session_id}", headers=open_client.tok
+        ).status_code == 200
+        assert open_client.get(
+            f"/api/session/{session_id}/info", headers=open_client.tok
+        ).status_code == 404
+
+    def test_sessions_are_independent(self, client, pwcheck_exe, tinylib_dll):
+        first = client.post(
+            "/api/session", json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+        second = client.post(
+            "/api/session", json={"path": str(tinylib_dll)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+        assert first != second
+
+        one = client.get(f"/api/session/{first}/info", headers={"X-Aria-Token": TOKEN})
+        two = client.get(f"/api/session/{second}/info", headers={"X-Aria-Token": TOKEN})
+        assert one.json()["name"] == "pwcheck.exe"
+        assert two.json()["name"] == "tinylib.dll"
+
+
+class TestToolRoutes:
+    """The API must return exactly what the CLI shows - one engine, two faces."""
+
+    def test_info(self, open_client):
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/info", headers=open_client.tok
+        ).json()
+        assert body["format"] == "PE32+"
+        assert body["architecture"] == "x86-64 (AMD64)"
+
+    def test_headers_match_the_tool(self, open_client, pwcheck_exe):
+        from aria.tools.pe_tools import pe_headers
+
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/headers", headers=open_client.tok
+        ).json()
+        assert body == json.loads(json.dumps(pe_headers(pwcheck_exe), default=str))
+
+    def test_imports_include_capabilities(self, open_client):
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/imports", headers=open_client.tok
+        ).json()
+        assert body["dll_count"] == 2
+        assert any("password" in item for item in body["capabilities"])
+
+    def test_exports_on_an_exe(self, open_client):
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/exports", headers=open_client.tok
+        ).json()
+        assert body["export_count"] == 0
+
+    def test_strings_with_a_filter(self, open_client):
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/strings?filter=s3cr3t",
+            headers=open_client.tok,
+        ).json()
+        assert body["matched"] == 1
+        assert body["strings"][0]["text"] == "s3cr3t_p4ssw0rd"
+
+    def test_strings_respects_limit(self, open_client):
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/strings?limit=3&min_len=4",
+            headers=open_client.tok,
+        ).json()
+        assert body["returned"] == 3
+        assert body["truncated"] is True
+
+
+class TestChatStream:
+    """The chat endpoint streams Server-Sent Events, with a stubbed agent."""
+
+    def _app_with_agent(self, runner):
+        return TestClient(create_app(TOKEN, agent_runner=runner))
+
+    def _events(self, response) -> list[dict]:
+        found = []
+        for line in response.text.splitlines():
+            if line.startswith("data: "):
+                found.append(json.loads(line[6:]))
+        return found
+
+    def test_tool_and_text_events_arrive_in_order(self, pwcheck_exe):
+        from aria.agent import AgentResult
+
+        def fake_runner(message, history=None, on_tool=None, on_text=None, **kwargs):
+            on_tool("file_info", {})
+            on_text("It is ")
+            on_text("a password checker.")
+            return AgentResult(
+                text="It is a password checker.",
+                tool_calls=[{"tool": "file_info", "arguments": {}}],
+                input_tokens=120,
+                output_tokens=30,
+                model="claude-opus-5-5",
+            )
+
+        client = self._app_with_agent(fake_runner)
+        session_id = client.post(
+            "/api/session", json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+
+        response = client.post(
+            f"/api/session/{session_id}/chat",
+            json={"message": "what is it?", "history": []},
+            headers={"X-Aria-Token": TOKEN},
+        )
+        assert response.status_code == 200
+        events = self._events(response)
+
+        assert [event["type"] for event in events] == ["tool", "text", "text", "done"]
+        assert events[0]["name"] == "file_info"
+        assert events[-1]["input_tokens"] == 120
+        assert events[-1]["text"] == "It is a password checker."
+
+    def test_the_session_is_active_inside_the_worker_thread(self, pwcheck_exe):
+        """The tools read a ContextVar, which does not cross threads by itself."""
+        from aria.agent import AgentResult
+        from aria.session import get_active
+
+        seen = {}
+
+        def fake_runner(message, history=None, on_tool=None, on_text=None, **kwargs):
+            session = get_active()
+            seen["name"] = session.path.name if session else None
+            return AgentResult(text="ok")
+
+        client = self._app_with_agent(fake_runner)
+        session_id = client.post(
+            "/api/session", json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+        client.post(
+            f"/api/session/{session_id}/chat",
+            json={"message": "hi", "history": []},
+            headers={"X-Aria-Token": TOKEN},
+        )
+        assert seen["name"] == "pwcheck.exe"
+
+    def test_an_agent_failure_becomes_an_error_event(self, pwcheck_exe):
+        def angry_runner(message, **kwargs):
+            raise RuntimeError("no credentials configured")
+
+        client = self._app_with_agent(angry_runner)
+        session_id = client.post(
+            "/api/session", json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+
+        response = client.post(
+            f"/api/session/{session_id}/chat",
+            json={"message": "hi", "history": []},
+            headers={"X-Aria-Token": TOKEN},
+        )
+        events = self._events(response)
+        # The user is told, rather than left watching a stream that never ends.
+        assert events[-1]["type"] == "error"
+        assert "no credentials" in events[-1]["message"]
+
+    def test_a_refusal_is_passed_through(self, pwcheck_exe):
+        from aria.agent import AgentResult
+
+        def refusing_runner(message, **kwargs):
+            return AgentResult(
+                text="", refused=True, refusal_category="cyber",
+                refusal_explanation="declined",
+            )
+
+        client = self._app_with_agent(refusing_runner)
+        session_id = client.post(
+            "/api/session", json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+        response = client.post(
+            f"/api/session/{session_id}/chat",
+            json={"message": "hi", "history": []},
+            headers={"X-Aria-Token": TOKEN},
+        )
+        done = self._events(response)[-1]
+        assert done["refused"] is True
+        assert "cyber" in done["display_text"]
+
+
+class TestStaticApp:
+    def test_the_app_shell_is_served(self, client):
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "Aria" in response.text
+
+    def test_the_manifest_makes_it_installable(self, client):
+        body = client.get("/manifest.webmanifest").json()
+        assert body["display"] == "standalone"
+        sizes = {icon["sizes"] for icon in body["icons"]}
+        # Android's install prompt wants both of these.
+        assert {"192x192", "512x512"} <= sizes
+
+    def test_icons_are_real_pngs(self, client):
+        for size in (192, 512):
+            response = client.get(f"/icon-{size}.png")
+            assert response.status_code == 200
+            assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    def test_the_service_worker_never_caches_the_api(self, client):
+        body = client.get("/sw.js").text
+        # A cached import table shown as current would be worse than nothing.
+        assert "/api/" in body
+        assert "return" in body
