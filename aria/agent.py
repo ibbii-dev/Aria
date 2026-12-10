@@ -68,6 +68,72 @@ and the organization needs credits for calls to succeed.
 """
 
 
+NO_CREDITS_HELP = """\
+The Claude API organization has no credits, so the request was refused.
+
+Your sign-in is fine - do not sign in again or switch to an API key, as both
+use the same organization and will fail the same way.
+
+To fix it, either:
+
+  1. Buy credits in the Console, under Plans & Billing:
+         https://platform.claude.com/settings/billing
+
+  2. Claim the API credits included with some claude.ai plans. Max, Ultra and
+     Team plans include monthly API credits; Free, Pro and Enterprise do not.
+     On claude.ai go to Settings > Billing (on Team, an owner goes to
+     Organization settings > Billing) and link the plan to the Console
+     organization you are signed in to.
+
+     Careful: a plan links to exactly ONE organization, and afterwards only
+     support can change it. Pick the organization `ant auth status` shows.
+
+Claude Console billing is entirely separate from a claude.ai subscription.
+"""
+
+
+def _translate_api_error(exc: Exception) -> Exception:
+    """Turn an SDK exception into something a user can act on.
+
+    Ordered most specific first. Kept in one place because the single-shot
+    path and the agent loop must explain the same failure the same way.
+    """
+    if isinstance(exc, anthropic.AuthenticationError):
+        return AriaAuthError(AUTH_HELP)
+    if isinstance(exc, anthropic.PermissionDeniedError):
+        return AriaAuthError(
+            "Those credentials were rejected for this request. Check the key is "
+            "for the right organization and workspace.\n\n" + AUTH_HELP
+        )
+    if isinstance(exc, anthropic.NotFoundError):
+        return AriaApiError(
+            f"The model {settings.model!r} was not found. Check ARIA_MODEL."
+        )
+    if isinstance(exc, anthropic.RateLimitError):
+        return AriaApiError(
+            "Rate limited, even after the SDK's automatic retries. Wait a moment "
+            "and try again."
+        )
+    if isinstance(exc, anthropic.BadRequestError):
+        message = str(getattr(exc, "message", "") or exc)
+        # A credit problem arrives as a 400, but it is nothing like a malformed
+        # request and the fix is completely different - say so plainly.
+        if "credit balance is too low" in message.lower():
+            return AriaApiError(NO_CREDITS_HELP)
+        return AriaApiError(f"The API rejected the request: {message}")
+    if isinstance(exc, anthropic.APIStatusError):
+        if exc.status_code >= 500:
+            return AriaApiError(
+                f"Anthropic server error ({exc.status_code}). Try again shortly."
+            )
+        return AriaApiError(f"API error ({exc.status_code}): {exc.message}")
+    if isinstance(exc, anthropic.APIConnectionError):
+        return AriaApiError(
+            "Could not reach the Claude API. Check your internet connection."
+        )
+    return exc
+
+
 @dataclass
 class Reply:
     """What Aria got back from one request."""
@@ -143,35 +209,8 @@ def ask(
                 if on_text is not None:
                     on_text(chunk)
             final = stream.get_final_message()
-    except anthropic.AuthenticationError as exc:
-        raise AriaAuthError(AUTH_HELP) from exc
-    except anthropic.PermissionDeniedError as exc:
-        raise AriaAuthError(
-            "Those credentials were rejected for this request. If you are using "
-            "an API key, check it is for the right organization and workspace.\n\n"
-            + AUTH_HELP
-        ) from exc
-    except anthropic.NotFoundError as exc:
-        raise AriaApiError(
-            f"The model {settings.model!r} was not found. Check ARIA_MODEL."
-        ) from exc
-    except anthropic.RateLimitError as exc:
-        raise AriaApiError(
-            "Rate limited, even after the SDK's automatic retries. Wait a moment "
-            "and try again."
-        ) from exc
-    except anthropic.BadRequestError as exc:
-        raise AriaApiError(f"The API rejected the request: {exc.message}") from exc
-    except anthropic.APIStatusError as exc:
-        if exc.status_code >= 500:
-            raise AriaApiError(
-                f"Anthropic server error ({exc.status_code}). Try again shortly."
-            ) from exc
-        raise AriaApiError(f"API error ({exc.status_code}): {exc.message}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise AriaApiError(
-            "Could not reach the Claude API. Check your internet connection."
-        ) from exc
+    except anthropic.APIError as exc:
+        raise _translate_api_error(exc) from exc
 
     return _reply_from_message(final)
 
@@ -285,30 +324,8 @@ def run_agent(
                 runner.close()
                 break
 
-    except anthropic.AuthenticationError as exc:
-        raise AriaAuthError(AUTH_HELP) from exc
-    except anthropic.PermissionDeniedError as exc:
-        raise AriaAuthError(AUTH_HELP) from exc
-    except anthropic.NotFoundError as exc:
-        raise AriaApiError(
-            f"The model {settings.model!r} was not found. Check ARIA_MODEL."
-        ) from exc
-    except anthropic.RateLimitError as exc:
-        raise AriaApiError(
-            "Rate limited, even after the SDK's automatic retries. Wait and retry."
-        ) from exc
-    except anthropic.BadRequestError as exc:
-        raise AriaApiError(f"The API rejected the request: {exc.message}") from exc
-    except anthropic.APIStatusError as exc:
-        if exc.status_code >= 500:
-            raise AriaApiError(
-                f"Anthropic server error ({exc.status_code}). Try again shortly."
-            ) from exc
-        raise AriaApiError(f"API error ({exc.status_code}): {exc.message}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise AriaApiError(
-            "Could not reach the Claude API. Check your internet connection."
-        ) from exc
+    except anthropic.APIError as exc:
+        raise _translate_api_error(exc) from exc
 
     if final is not None:
         if getattr(final, "stop_reason", None) == "refusal":
