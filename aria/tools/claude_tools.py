@@ -26,7 +26,7 @@ from anthropic import beta_tool
 
 from aria import session as session_module
 from aria.storage import get_storage
-from aria.tools import disasm, pe_tools, strings_tool, triage
+from aria.tools import disasm, ghidra_tools, pe_tools, strings_tool, triage
 
 
 def _active_sha() -> str:
@@ -188,6 +188,74 @@ def disassemble(address: str, count: int = 40, path: str = "") -> str:
 
 
 @beta_tool
+def list_functions(filter: str = "", path: str = "") -> str:
+    """List the functions Ghidra found, largest first.
+
+    Use this to get your bearings in a program before decompiling anything.
+    Large functions are usually where the logic lives; tiny ones are often
+    thunks or library stubs. If Aria has given a function a name before, it
+    comes back as "aria_name" alongside Ghidra's own.
+
+    The first call on a file is slow, because Ghidra analyses it. Later calls
+    on the same file are fast, because the analysis is cached.
+
+    Args:
+        filter: only functions whose name contains this, case-insensitive.
+        path: the file. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit(
+        "list_functions",
+        {"path": target, "filter": filter},
+        ghidra_tools.list_functions(target, filter=filter or None),
+    )
+
+
+@beta_tool
+def decompile_function(name_or_address: str, path: str = "") -> str:
+    """Decompile a function to C-like source with Ghidra.
+
+    This is the strongest tool available: it turns machine code back into
+    something readable. Use it once you know which function matters, found
+    through list_functions, an import, or a string reference.
+
+    The output is reconstructed, not original source. Variable names like
+    uVar1 and types like undefined8 are Ghidra's guesses, so describe what
+    the code does rather than quoting those names as if they were meaningful.
+
+    Args:
+        name_or_address: a function name, or any address inside it.
+        path: the file. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit(
+        "decompile_function",
+        {"path": target, "name_or_address": name_or_address},
+        ghidra_tools.decompile_function(target, name_or_address),
+    )
+
+
+@beta_tool
+def get_xrefs(address: str, path: str = "") -> str:
+    """Find what calls or references an address.
+
+    Cross-references answer "does this actually matter, and what triggers
+    it". A check nothing reaches is dead code; a function called from twenty
+    places is central.
+
+    Args:
+        address: the address to look up, e.g. "0x140001060".
+        path: the file. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit(
+        "get_xrefs",
+        {"path": target, "address": address},
+        ghidra_tools.get_xrefs(target, address),
+    )
+
+
+@beta_tool
 def save_note(text: str, address: str = "") -> str:
     """Record a finding about this file so it survives between sessions.
 
@@ -277,6 +345,9 @@ CLAUDE_TOOLS = [
     list_exports,
     find_strings,
     disassemble,
+    list_functions,
+    decompile_function,
+    get_xrefs,
     read_notes,
     save_note,
     rename_function,
@@ -290,6 +361,9 @@ TOOL_LABELS = {
     "list_exports": "reading the exports",
     "find_strings": "searching the strings",
     "disassemble": "disassembling",
+    "list_functions": "listing the functions",
+    "decompile_function": "decompiling",
+    "get_xrefs": "finding cross-references",
     "read_notes": "recalling earlier findings",
     "save_note": "saving a note",
     "rename_function": "naming a function",
@@ -307,6 +381,14 @@ def describe_call(name: str, arguments: dict[str, Any] | None = None) -> str:
         where = arguments.get("address")
         if where:
             return f"disassembling {where}"
+    if name == "decompile_function" and arguments:
+        which = arguments.get("name_or_address")
+        if which:
+            return f"decompiling {which}"
+    if name == "get_xrefs" and arguments:
+        where = arguments.get("address")
+        if where:
+            return f"finding what references {where}"
     if name == "rename_function" and arguments:
         new_name = arguments.get("new_name")
         address = arguments.get("address")
