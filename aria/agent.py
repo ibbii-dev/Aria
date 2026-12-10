@@ -21,15 +21,22 @@ Design notes, all deliberate:
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import anthropic
 
 from aria.config import settings
 from aria.prompts import ARIA_SYSTEM_PROMPT
+from aria.tools.claude_tools import CLAUDE_TOOLS
 
 # Enables the server-side `fallbacks` parameter below.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+# The agent loop does not stream: the Tool Runner issues an ordinary request
+# per iteration. Keep max_tokens at the non-streaming default so a long answer
+# cannot run past the SDK's HTTP timeout. `aria hello` streams and can afford
+# the much larger settings.max_tokens.
+AGENT_MAX_TOKENS = 16000
 
 
 class AriaAuthError(RuntimeError):
@@ -167,6 +174,152 @@ def ask(
         ) from exc
 
     return _reply_from_message(final)
+
+
+@dataclass
+class AgentResult:
+    """What one run of the agent loop produced."""
+
+    text: str
+    refused: bool = False
+    refusal_category: str | None = None
+    refusal_explanation: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    iterations: int = 0
+    tool_calls: list[dict] = field(default_factory=list)
+    model: str = ""
+    hit_iteration_limit: bool = False
+
+    @property
+    def display_text(self) -> str:
+        if self.refused:
+            return Reply(
+                text=self.text,
+                refused=True,
+                refusal_category=self.refusal_category,
+                refusal_explanation=self.refusal_explanation,
+            ).display_text
+        return self.text
+
+
+def run_agent(
+    user_message: str,
+    *,
+    history: list | None = None,
+    system: str = ARIA_SYSTEM_PROMPT,
+    on_tool: Callable[[str, dict], None] | None = None,
+    on_text: Callable[[str], None] | None = None,
+    client=None,
+    max_iterations: int = 20,
+) -> AgentResult:
+    """Run Claude with Aria's tools until it has an answer.
+
+    The SDK's Tool Runner drives the loop: it sends the request, runs whichever
+    tools Claude asks for, feeds the results back, and stops when Claude is
+    done. There is no hand-written loop to maintain.
+
+    Args:
+        user_message: what to ask.
+        history: earlier messages, for a continuing conversation.
+        system: the system prompt.
+        on_tool: called with (tool_name, arguments) as each call is seen, so
+            the front-end can show "reading the imports...".
+        on_text: called with each block of prose Claude writes.
+        client: an Anthropic client, or a stand-in for testing.
+        max_iterations: a stop, so a confused model cannot loop forever.
+
+    The caller is expected to have opened a Session first, since the tools
+    default to the file it holds.
+    """
+    client = client or build_client()
+    messages = list(history or [])
+    messages.append({"role": "user", "content": user_message})
+
+    result = AgentResult(text="", model=settings.model)
+    seen_tool_ids: set[str] = set()
+    final = None
+
+    try:
+        runner = client.beta.messages.tool_runner(
+            model=settings.model,
+            max_tokens=AGENT_MAX_TOKENS,
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
+            thinking={"type": "adaptive"},
+            output_config={"effort": settings.effort},
+            system=system,
+            tools=CLAUDE_TOOLS,
+            messages=messages,
+        )
+
+        for message in runner:
+            final = message
+            result.iterations += 1
+
+            # Usage accumulates across the whole loop, not just the last turn.
+            usage = getattr(message, "usage", None)
+            if usage is not None:
+                result.input_tokens += getattr(usage, "input_tokens", 0) or 0
+                result.output_tokens += getattr(usage, "output_tokens", 0) or 0
+
+            for block in message.content:
+                if block.type == "text" and block.text:
+                    result.text += block.text
+                    if on_text is not None:
+                        on_text(block.text)
+                elif block.type == "tool_use":
+                    # The runner may re-present a message; only report once.
+                    if block.id in seen_tool_ids:
+                        continue
+                    seen_tool_ids.add(block.id)
+                    arguments = dict(block.input or {})
+                    result.tool_calls.append({"tool": block.name, "arguments": arguments})
+                    if on_tool is not None:
+                        on_tool(block.name, arguments)
+
+            if result.iterations >= max_iterations:
+                result.hit_iteration_limit = True
+                # Leaving the loop early leaves a tool call pending, so close
+                # the runner rather than just breaking out of it.
+                runner.close()
+                break
+
+    except anthropic.AuthenticationError as exc:
+        raise AriaAuthError(AUTH_HELP) from exc
+    except anthropic.PermissionDeniedError as exc:
+        raise AriaAuthError(AUTH_HELP) from exc
+    except anthropic.NotFoundError as exc:
+        raise AriaApiError(
+            f"The model {settings.model!r} was not found. Check ARIA_MODEL."
+        ) from exc
+    except anthropic.RateLimitError as exc:
+        raise AriaApiError(
+            "Rate limited, even after the SDK's automatic retries. Wait and retry."
+        ) from exc
+    except anthropic.BadRequestError as exc:
+        raise AriaApiError(f"The API rejected the request: {exc.message}") from exc
+    except anthropic.APIStatusError as exc:
+        if exc.status_code >= 500:
+            raise AriaApiError(
+                f"Anthropic server error ({exc.status_code}). Try again shortly."
+            ) from exc
+        raise AriaApiError(f"API error ({exc.status_code}): {exc.message}") from exc
+    except anthropic.APIConnectionError as exc:
+        raise AriaApiError(
+            "Could not reach the Claude API. Check your internet connection."
+        ) from exc
+
+    if final is not None:
+        if getattr(final, "stop_reason", None) == "refusal":
+            result.refused = True
+            details = getattr(final, "stop_details", None)
+            if details is not None:
+                result.refusal_category = getattr(details, "category", None)
+                result.refusal_explanation = getattr(details, "explanation", None)
+        result.model = getattr(final, "model", settings.model)
+
+    return result
 
 
 def _reply_from_message(message) -> Reply:
