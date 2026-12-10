@@ -43,6 +43,40 @@ class TestPeHeaders:
         assert result["compile_timestamp"] == 1700000000
         assert result["compile_time"].startswith("2023-11-14")
         assert result["compile_time"].endswith("UTC")
+        # A plausible past date needs no caveat.
+        assert result["compile_time_note"] is None
+
+    def test_future_timestamp_is_flagged_as_not_a_date(self, tmp_path, pwcheck_exe):
+        """Reproducible builds put a hash in TimeDateStamp, not a time.
+
+        Modern Microsoft binaries routinely claim future dates. Aria must not
+        report one as a build date.
+        """
+        import struct
+
+        data = bytearray(pwcheck_exe.read_bytes())
+        pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+        # TimeDateStamp sits 8 bytes into the COFF header.
+        struct.pack_into("<I", data, pe_offset + 8, 0xF0000000)
+        forged = tmp_path / "future.exe"
+        forged.write_bytes(bytes(data))
+
+        result = pe_headers(forged)
+        assert result["compile_time_note"] is not None
+        assert "future" in result["compile_time_note"]
+        assert "fingerprint" in result["compile_time_note"]
+
+    def test_zero_timestamp_is_flagged(self, tmp_path, pwcheck_exe):
+        import struct
+
+        data = bytearray(pwcheck_exe.read_bytes())
+        pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+        struct.pack_into("<I", data, pe_offset + 8, 0)
+        stripped = tmp_path / "zero.exe"
+        stripped.write_bytes(bytes(data))
+
+        result = pe_headers(stripped)
+        assert "stripped" in result["compile_time_note"]
 
     def test_entry_point_is_both_rva_and_va(self, pwcheck_exe):
         result = pe_headers(pwcheck_exe)
