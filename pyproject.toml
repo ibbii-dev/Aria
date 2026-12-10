@@ -27,7 +27,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+# httpx is what Starlette's TestClient drives the web API with.
+dev = ["pytest>=8.0", "httpx"]
 # Ghidra support arrives in Phase 3. Installed separately because it needs a JDK.
 ghidra = ["pyghidra"]
 
