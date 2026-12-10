@@ -161,6 +161,25 @@ def pe_headers(path: str | Path) -> dict[str, Any]:
         except (OverflowError, OSError, ValueError):
             compiled = "unreadable"
 
+        # Do not state the compile time as fact. Under reproducible builds -
+        # which Microsoft and modern toolchains use - TimeDateStamp holds a
+        # hash of the build inputs rather than a date, which is why system
+        # DLLs often claim to be from the future. It is also trivially forged.
+        compile_time_note = None
+        if timestamp == 0:
+            compile_time_note = "Timestamp is zero - stripped, or a reproducible build."
+        elif timestamp > int(_dt.datetime.now(_dt.UTC).timestamp()):
+            compile_time_note = (
+                "This date is in the future, so it is almost certainly not a build "
+                "date: with reproducible builds the field holds a hash of the build "
+                "inputs instead. Treat it as a build fingerprint, not a time."
+            )
+        elif timestamp < 631152000:  # before 1990 - no real PE is this old
+            compile_time_note = (
+                "This date is implausibly early, so the field has probably been "
+                "stripped or tampered with."
+            )
+
         # Flags that describe the binary's defences.
         characteristics = [
             name
@@ -195,6 +214,7 @@ def pe_headers(path: str | Path) -> dict[str, Any]:
             "is_64bit": optional.Magic == 0x20B,
             "compile_time": compiled,
             "compile_timestamp": timestamp,
+            "compile_time_note": compile_time_note,
             "subsystem": SUBSYSTEMS.get(optional.Subsystem, f"unknown ({optional.Subsystem})"),
             "image_base": hex(optional.ImageBase),
             "entry_point_rva": hex(entry_rva),
