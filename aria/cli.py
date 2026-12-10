@@ -401,14 +401,27 @@ def chat(
     saving it between runs arrives in Phase 4.
     """
     from aria.session import reset_active, set_active
+    from aria.storage import get_storage
 
     session = _open_session(path)
     token = set_active(session)
-    history: list = []
+    storage = get_storage()
+    storage.remember_file(session.sha256, session.path.name, str(session.path))
+
+    # Pick the conversation back up where it was left, so closing and
+    # reopening Aria on the same file does not start from nothing.
+    history: list = storage.load_history(session.sha256)
+    remembered = storage.summary(session.sha256)
 
     try:
         console.print(f"[bold]Aria[/bold] - {session.path.name}")
         console.print(f"[dim]SHA-256 {session.sha256}[/dim]")
+        if any(remembered.values()):
+            console.print(
+                f"[dim]Remembering {remembered['notes']} notes, "
+                f"{remembered['renames']} renames and "
+                f"{remembered['messages']} earlier messages.[/dim]"
+            )
         console.print("[dim]Ask a question, or 'exit' to leave.[/dim]\n")
 
         while True:
@@ -436,8 +449,10 @@ def chat(
             # Keep the thread going. Only the prose is replayed: the tool
             # results stay out of history, which keeps later turns cheap.
             history.append({"role": "user", "content": question})
+            storage.save_message(session.sha256, "user", question)
             if result.text:
                 history.append({"role": "assistant", "content": result.text})
+                storage.save_message(session.sha256, "assistant", result.text)
 
             console.print(
                 f"[dim]{len(result.tool_calls)} tool calls, "
@@ -445,6 +460,70 @@ def chat(
             )
     finally:
         reset_active(token)
+
+
+# ---------------------------------------------------------------------------
+# aria notes  (Phase 4)
+# ---------------------------------------------------------------------------
+@app.command()
+def notes(
+    path: Annotated[Path, typer.Argument(help="The file whose findings to show.")],
+    clear_history: Annotated[
+        bool, typer.Option("--clear-history", help="Forget the saved conversation.")
+    ] = False,
+) -> None:
+    """Show what Aria remembers about a file: notes, renames and history.
+
+    Findings are keyed by the file's SHA-256, so they survive renaming or
+    moving it. No AI is involved, and nothing here costs anything.
+    """
+    from aria.storage import get_storage
+
+    session = _open_session(path)
+    storage = get_storage()
+
+    if clear_history:
+        removed = storage.clear_history(session.sha256)
+        console.print(f"Forgot {removed} saved messages.")
+        return
+
+    summary = storage.summary(session.sha256)
+    console.print(f"[bold]{session.path.name}[/bold]")
+    console.print(f"[dim]SHA-256 {session.sha256}[/dim]\n")
+
+    if not any(summary.values()):
+        console.print(
+            "[dim]Nothing remembered about this file yet. Notes appear once "
+            "Aria has looked at it.[/dim]"
+        )
+        return
+
+    stored_notes = storage.read_notes(session.sha256)
+    if stored_notes:
+        table = Table(title=f"Notes ({len(stored_notes)})", title_justify="left")
+        table.add_column("When", style="dim", no_wrap=True)
+        table.add_column("Address", style="cyan", no_wrap=True)
+        table.add_column("Finding", overflow="fold")
+        for note in stored_notes:
+            table.add_row(note["created_at"][:10], note["address"] or "-", note["text"])
+        console.print(table)
+
+    renames = storage.read_renames(session.sha256)
+    if renames:
+        table = Table(title=f"Renames ({len(renames)})", title_justify="left")
+        table.add_column("Address", style="cyan", no_wrap=True)
+        table.add_column("Name", style="bold")
+        table.add_column("Why", overflow="fold")
+        for rename in renames:
+            table.add_row(rename["address"], rename["new_name"], rename["reason"] or "-")
+        console.print()
+        console.print(table)
+
+    if summary["messages"]:
+        console.print(
+            f"\n[dim]{summary['messages']} saved messages. "
+            f"`aria chat` picks the conversation back up.[/dim]"
+        )
 
 
 # ---------------------------------------------------------------------------
