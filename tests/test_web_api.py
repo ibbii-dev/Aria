@@ -315,6 +315,54 @@ class TestChatStream:
         assert "cyber" in done["display_text"]
 
 
+class TestDecompilerPanel:
+    """The front-end panel and the endpoints behind it."""
+
+    def test_ghidra_status_is_reported(self, client):
+        body = client.get("/api/ghidra/status", headers={"X-Aria-Token": TOKEN}).json()
+        assert isinstance(body["available"], bool)
+        # The app asks this before offering decompilation, so both keys
+        # must always be present.
+        assert "install_dir" in body
+
+    def test_the_functions_view_is_in_the_sidebar(self, client):
+        script = client.get("/app.js").text
+        assert 'id: "functions"' in script
+
+    def test_the_panel_handles_ghidra_being_absent(self, client):
+        """Without this, every click would surface a Java exception."""
+        script = client.get("/app.js").text
+        assert "ghidraReady" in script
+        assert "/ghidra/status" in script
+
+    def test_decompiled_symbols_are_made_clickable(self, client):
+        # FUN_14000105e and friends are the navigation inside decompiled code.
+        script = client.get("/app.js").text
+        assert "FUN" in script
+        assert "renderCode" in script
+
+    def test_the_panel_warns_the_first_run_is_slow(self, client):
+        script = client.get("/app.js").text
+        assert "take a minute" in script
+
+    def test_the_reconstruction_caveat_is_shown(self, client):
+        """Ghidra's invented names must not be presented as real ones."""
+        script = client.get("/app.js").text
+        assert "uVar1" in script
+        assert "Reconstructed by Ghidra" in script
+
+    def test_code_is_rendered_as_text_not_markup(self, client):
+        """Decompiled code is file-derived; innerHTML would be an injection."""
+        script = client.get("/app.js").text
+        start = script.index("function renderCode")
+        # Stop at the next top-level function, so this checks renderCode
+        # itself rather than whatever happens to follow it.
+        end = script.index("\nasync function renderFunctionDetail", start)
+        body = script[start:end]
+        assert "createTextNode" in body
+        assert "innerHTML" not in body, "decompiled code must never be parsed as HTML"
+
+
 class TestNotesRoutes:
     def test_a_new_file_has_nothing_remembered(self, open_client):
         body = open_client.get(
