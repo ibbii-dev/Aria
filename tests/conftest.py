@@ -7,10 +7,41 @@ there are no binaries in git and no C compiler is needed. See
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+# Set by pytest_sessionfinish, used by pytest_unconfigure below.
+_exit_status = 0
+
+
+def pytest_sessionfinish(session, exitstatus):
+    global _exit_status
+    _exit_status = int(exitstatus)
+
+
+def pytest_unconfigure(config):
+    """Make sure a test run that used Ghidra actually ends.
+
+    JPype starts the JVM with non-daemon threads, so once any test has
+    touched Ghidra the pytest process never exits on its own. It lingers in
+    the background still holding the Ghidra project lock, which then makes
+    the *next* run fail with "Unable to lock project" - a confusing failure
+    with no obvious cause.
+
+    This runs after pytest has printed its summary, so nothing is lost.
+    """
+    from aria.tools import ghidra_tools
+
+    if not ghidra_tools.jvm_running():
+        return
+
+    ghidra_tools.close()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(_exit_status)
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(FIXTURE_DIR))
