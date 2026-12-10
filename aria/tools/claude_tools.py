@@ -25,7 +25,18 @@ from typing import Any
 from anthropic import beta_tool
 
 from aria import session as session_module
+from aria.storage import get_storage
 from aria.tools import pe_tools, strings_tool, triage
+
+
+def _active_sha() -> str:
+    """The SHA-256 of the open file - how findings are keyed."""
+    current = session_module.get_active()
+    if current is None:
+        raise session_module.NoActiveSession(
+            "No file is open, so there is nothing to remember against."
+        )
+    return current.sha256
 
 
 def _resolve(path: str) -> str:
@@ -151,6 +162,86 @@ def find_strings(
     return _emit("find_strings", arguments, result)
 
 
+@beta_tool
+def save_note(text: str, address: str = "") -> str:
+    """Record a finding about this file so it survives between sessions.
+
+    Save something when you work out what a function does, spot an anti-debug
+    check, identify an algorithm, or reach a conclusion worth keeping. Notes
+    are stored against the file's SHA-256, so they follow the file even if it
+    is renamed or moved.
+
+    Write the note for someone reading it cold in a month: say what you found
+    and where, not "as discussed above".
+
+    Args:
+        text: the finding, in plain English.
+        address: the address it concerns, e.g. "0x140001060". Optional.
+    """
+    sha = _active_sha()
+    current = session_module.get_active()
+    storage = get_storage()
+    storage.remember_file(sha, current.path.name, str(current.path))
+    try:
+        note_id = storage.save_note(sha, text, address or None)
+    except ValueError as exc:
+        return _emit("save_note", {"text": text}, {"error": str(exc)})
+    return _emit(
+        "save_note",
+        {"text": text, "address": address},
+        {"saved": True, "note_id": note_id, "address": address or None},
+    )
+
+
+@beta_tool
+def read_notes() -> str:
+    """Read what you previously worked out about this file.
+
+    Call this early on a file you may have seen before - it saves repeating
+    analysis that is already done. Returns an empty list for a new file.
+    """
+    sha = _active_sha()
+    storage = get_storage()
+    notes = storage.read_notes(sha)
+    renames = storage.read_renames(sha)
+    return _emit(
+        "read_notes",
+        {},
+        {"notes": notes, "renames": renames, "note_count": len(notes)},
+    )
+
+
+@beta_tool
+def rename_function(address: str, new_name: str, reason: str = "") -> str:
+    """Give a meaningful name to the function at an address.
+
+    Use this once a function's purpose is clear: "check_password" tells the
+    next reader far more than "sub_140001060". The name is stored against the
+    file's SHA-256 and reapplied whenever the file is opened again.
+
+    Renaming the same address twice replaces the earlier name.
+
+    Args:
+        address: the function's address, e.g. "0x140001060".
+        new_name: the new name, in snake_case.
+        reason: why this name - the evidence for it. Strongly encouraged.
+    """
+    sha = _active_sha()
+    current = session_module.get_active()
+    storage = get_storage()
+    storage.remember_file(sha, current.path.name, str(current.path))
+    previous = storage.name_for(sha, address)
+    try:
+        storage.save_rename(sha, address, new_name, old_name=previous, reason=reason or None)
+    except ValueError as exc:
+        return _emit("rename_function", {"address": address}, {"error": str(exc)})
+    return _emit(
+        "rename_function",
+        {"address": address, "new_name": new_name, "reason": reason},
+        {"renamed": True, "address": address, "new_name": new_name, "replaced": previous},
+    )
+
+
 # The tools handed to the Tool Runner. Order is deliberate and stable: the
 # request is cached by prefix, and tools render before everything else, so
 # shuffling this list would throw away the cache on every call.
@@ -160,6 +251,9 @@ CLAUDE_TOOLS = [
     list_imports,
     list_exports,
     find_strings,
+    read_notes,
+    save_note,
+    rename_function,
 ]
 
 # Friendly labels for the "Aria is doing X" line the front-ends show.
@@ -169,6 +263,9 @@ TOOL_LABELS = {
     "list_imports": "reading the imports",
     "list_exports": "reading the exports",
     "find_strings": "searching the strings",
+    "read_notes": "recalling earlier findings",
+    "save_note": "saving a note",
+    "rename_function": "naming a function",
 }
 
 
@@ -179,4 +276,9 @@ def describe_call(name: str, arguments: dict[str, Any] | None = None) -> str:
         needle = arguments.get("filter")
         if needle:
             return f'searching the strings for "{needle}"'
+    if name == "rename_function" and arguments:
+        new_name = arguments.get("new_name")
+        address = arguments.get("address")
+        if new_name and address:
+            return f"naming {address} → {new_name}"
     return label
