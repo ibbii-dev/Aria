@@ -1,0 +1,327 @@
+"""Aria's command line front-end.
+
+Commands available now:
+
+    aria version          show versions and settings
+    aria hello            send one test message to Claude (Phase 0)
+    aria info <file>      run the triage tools and print the results (Phase 1)
+
+Arriving later:
+
+    aria analyze <file>   one-shot AI overview report      (Phase 2)
+    aria chat <file>      interactive question and answer  (Phase 2)
+    aria report <file>    write a Markdown report          (Phase 4)
+    aria web              serve the web front-end          (after UI sign-off)
+
+NOTE ON PRESENTATION: this output is deliberately plain. The look and feel of
+both front-ends is being reviewed before it is designed properly, so nothing
+here is final - it exists so Phase 1 can be tested.
+
+The commands do no analysis of their own. Every fact comes from aria.tools, so
+the CLI, the web app and Claude all see identical results.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from aria import __version__
+from aria.config import VALID_EFFORTS, settings
+from aria.tools import file_info, find_strings, list_exports, list_imports, pe_headers
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Aria - an AI reverse engineering assistant (static analysis only).",
+)
+console = Console()
+
+
+def _fail(message: str) -> None:
+    """Print an error and exit with a non-zero status."""
+    console.print(f"[bold red]Error:[/bold red] {message}")
+    raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------------------
+# aria version
+# ---------------------------------------------------------------------------
+@app.command()
+def version() -> None:
+    """Show Aria's version and the settings in effect."""
+    table = Table(show_header=False, box=None, pad_edge=False)
+    table.add_column(style="dim")
+    table.add_column()
+    table.add_row("Aria", __version__)
+    table.add_row("Model", settings.model)
+    table.add_row("Effort", settings.effort)
+    table.add_row("Max tokens", str(settings.max_tokens))
+    table.add_row("Strings cap", str(settings.max_strings))
+    table.add_row(
+        "Ghidra", str(settings.ghidra_path) if settings.ghidra_path else "not configured"
+    )
+    table.add_row(
+        "Credentials",
+        "ANTHROPIC_API_KEY / AUTH_TOKEN set"
+        if settings.has_credentials_hint()
+        else "no env var (an `ant auth login` profile may still be in use)",
+    )
+    console.print(table)
+
+
+# ---------------------------------------------------------------------------
+# aria hello  (Phase 0)
+# ---------------------------------------------------------------------------
+@app.command()
+def hello(
+    message: Annotated[
+        str | None,
+        typer.Argument(help="Something to ask instead of the built-in test prompt."),
+    ] = None,
+) -> None:
+    """Send one message to Claude and print the reply.
+
+    This is the Phase 0 smoke test: if it prints a reply, authentication, the
+    model ID and streaming all work.
+    """
+    # Imported here so `aria info` works even when the SDK or credentials are
+    # not set up yet.
+    from aria.agent import AriaApiError, AriaAuthError, ask
+    from aria.prompts import HELLO_PROMPT
+
+    prompt = message or HELLO_PROMPT
+
+    console.print(f"[dim]Asking {settings.model} (effort: {settings.effort})...[/dim]\n")
+
+    try:
+        reply = ask(prompt, on_text=lambda chunk: console.print(chunk, end=""))
+    except AriaAuthError as exc:
+        console.print()
+        _fail(str(exc))
+    except AriaApiError as exc:
+        console.print()
+        _fail(str(exc))
+
+    if reply.refused:
+        console.print()
+        console.print(Panel(reply.display_text, title="Declined", border_style="yellow"))
+    else:
+        console.print()
+
+    console.print(
+        f"\n[dim]{reply.model} - {reply.input_tokens} in / "
+        f"{reply.output_tokens} out tokens[/dim]"
+    )
+
+
+# ---------------------------------------------------------------------------
+# aria info  (Phase 1)
+# ---------------------------------------------------------------------------
+@app.command()
+def info(
+    path: Annotated[Path, typer.Argument(help="The file to inspect.")],
+    strings: Annotated[
+        int, typer.Option("--strings", "-s", help="How many strings to show.")
+    ] = 15,
+    min_len: Annotated[
+        int, typer.Option("--min-len", help="Shortest string to count.")
+    ] = 5,
+    filter: Annotated[
+        str | None, typer.Option("--filter", "-f", help="Only strings containing this.")
+    ] = None,
+) -> None:
+    """Identify a file and show its headers, imports, exports and strings.
+
+    No AI is involved - this is the raw output of Aria's tools, which is also
+    exactly what Claude will see from Phase 2 onwards.
+    """
+    # --- identity ---
+    identity = file_info(path)
+    if "error" in identity:
+        _fail(identity["error"])
+
+    table = Table(title=f"File: {identity['name']}", show_header=False, title_justify="left")
+    table.add_column(style="bold cyan", no_wrap=True)
+    table.add_column(overflow="fold")
+    table.add_row("Path", identity["path"])
+    table.add_row("Size", f"{identity['size_human']}  ({identity['size_bytes']} bytes)")
+    table.add_row("Format", identity["format"] + (f" - {identity['format_detail']}" if identity.get("format_detail") else ""))
+    table.add_row("Architecture", str(identity["architecture"]))
+    table.add_row("MD5", identity["md5"])
+    table.add_row("SHA-256", identity["sha256"])
+    table.add_row("Entropy", f"{identity['entropy']}  ({identity['entropy_note']})")
+    console.print(table)
+
+    if not identity.get("is_executable_format"):
+        console.print(
+            "\n[yellow]This is not a native executable, so there are no PE "
+            "headers to read. Showing strings only.[/yellow]"
+        )
+        _print_strings(path, strings, min_len, filter)
+        return
+
+    if not identity["format"].startswith("PE"):
+        console.print(
+            f"\n[yellow]{identity['format']} files are recognised but the header, "
+            "import and export tools are Windows PE only for now.[/yellow]"
+        )
+        _print_strings(path, strings, min_len, filter)
+        return
+
+    # --- headers ---
+    headers = pe_headers(path)
+    if "error" in headers:
+        console.print(f"\n[red]Headers:[/red] {headers['error']}")
+    else:
+        header_table = Table(title="PE headers", show_header=False, title_justify="left")
+        header_table.add_column(style="bold cyan", no_wrap=True)
+        header_table.add_column(overflow="fold")
+        header_table.add_row("Kind", "DLL" if headers["is_dll"] else "EXE")
+        header_table.add_row("Subsystem", headers["subsystem"])
+        header_table.add_row("Compiled", headers["compile_time"])
+        header_table.add_row("Image base", headers["image_base"])
+        header_table.add_row("Entry point", f"{headers['entry_point_va']}  (RVA {headers['entry_point_rva']})")
+        header_table.add_row("Defences", ", ".join(headers["dll_characteristics"]) or "none flagged")
+        console.print()
+        console.print(header_table)
+
+        section_table = Table(title=f"Sections ({headers['section_count']})", title_justify="left")
+        section_table.add_column("Name", style="bold")
+        section_table.add_column("Address")
+        section_table.add_column("Virtual", justify="right")
+        section_table.add_column("Raw", justify="right")
+        section_table.add_column("Entropy", justify="right")
+        section_table.add_column("Flags")
+        for section in headers["sections"]:
+            flags = "".join(
+                [
+                    "r" if section["readable"] else "-",
+                    "w" if section["writable"] else "-",
+                    "x" if section["executable"] else "-",
+                ]
+            )
+            entropy = section["entropy"]
+            section_table.add_row(
+                section["name"],
+                section["virtual_address"],
+                str(section["virtual_size"]),
+                str(section["raw_size"]),
+                f"[red]{entropy}[/red]" if entropy > 7.2 else str(entropy),
+                flags,
+            )
+        console.print()
+        console.print(section_table)
+
+    # --- imports ---
+    imports = list_imports(path)
+    if "error" in imports:
+        console.print(f"\n[red]Imports:[/red] {imports['error']}")
+    elif imports["dll_count"] == 0:
+        console.print(f"\n[yellow]Imports:[/yellow] {imports.get('note', 'none')}")
+    else:
+        import_table = Table(
+            title=f"Imports ({imports['function_count']} functions from "
+            f"{imports['dll_count']} DLLs)",
+            title_justify="left",
+        )
+        import_table.add_column("DLL", style="bold")
+        import_table.add_column("Functions", overflow="fold")
+        for group in imports["imports"]:
+            names = ", ".join(function["name"] for function in group["functions"])
+            label = group["dll"] + (" [dim](delay)[/dim]" if group["delay_loaded"] else "")
+            import_table.add_row(label, names or "[dim](truncated)[/dim]")
+        console.print()
+        console.print(import_table)
+
+        if imports["capabilities"]:
+            console.print(
+                Panel(
+                    "\n".join(f"- {capability}" for capability in imports["capabilities"]),
+                    title="What the imports suggest",
+                    border_style="blue",
+                    title_align="left",
+                )
+            )
+        if imports.get("truncated_note"):
+            console.print(f"[dim]{imports['truncated_note']}[/dim]")
+
+    # --- exports ---
+    exports = list_exports(path)
+    if "error" not in exports and exports["export_count"]:
+        export_table = Table(
+            title=f"Exports ({exports['export_count']})", title_justify="left"
+        )
+        export_table.add_column("Name", style="bold")
+        export_table.add_column("Ordinal", justify="right")
+        export_table.add_column("Address")
+        for export in exports["exports"]:
+            export_table.add_row(
+                export["name"], str(export["ordinal"]), export["address"] or "-"
+            )
+        console.print()
+        console.print(export_table)
+
+    # --- strings ---
+    _print_strings(path, strings, min_len, filter)
+
+
+def _print_strings(path: Path, limit: int, min_len: int, filter: str | None) -> None:
+    """Shared by the executable and non-executable paths of `aria info`."""
+    result = find_strings(path, min_len=min_len, filter=filter, limit=limit)
+    if "error" in result:
+        console.print(f"\n[red]Strings:[/red] {result['error']}")
+        return
+
+    title = f"Strings ({result['returned']} of {result['matched']} matching"
+    title += f", {result['total_found']} total)"
+    if filter:
+        title += f" - filter: {filter!r}"
+
+    table = Table(title=title, title_justify="left")
+    table.add_column("Offset", style="dim", no_wrap=True)
+    table.add_column("Enc", style="dim", no_wrap=True)
+    table.add_column("Text", overflow="fold")
+    table.add_column("Tags", style="magenta", overflow="fold")
+    for item in result["strings"]:
+        table.add_row(
+            item["offset"],
+            "A" if item["encoding"] == "ascii" else "W",
+            item["text"],
+            ", ".join(item["tags"]),
+        )
+    console.print()
+    console.print(table)
+
+    if result.get("truncated_note"):
+        console.print(f"[dim]{result['truncated_note']}[/dim]")
+    if result.get("note"):
+        console.print(f"[dim]{result['note']}[/dim]")
+
+
+# ---------------------------------------------------------------------------
+# aria effort  (a convenience for trying effort levels)
+# ---------------------------------------------------------------------------
+@app.command()
+def effort() -> None:
+    """List the effort levels Aria can run Claude at."""
+    console.print(
+        "Effort controls how hard Claude thinks, and what it costs.\n"
+        f"Current: [bold]{settings.effort}[/bold]\n"
+    )
+    for level in VALID_EFFORTS:
+        marker = "->" if level == settings.effort else "  "
+        console.print(f" {marker} {level}")
+    console.print(
+        "\n[dim]Set it with ARIA_EFFORT in .env or your shell, "
+        "e.g. $env:ARIA_EFFORT = \"low\"[/dim]"
+    )
+
+
+if __name__ == "__main__":
+    app()
