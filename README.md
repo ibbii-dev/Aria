@@ -37,7 +37,38 @@ program being analysed.**
 | 3 | Ghidra: `list_functions`, `decompile_function`, `get_xrefs`, `disassemble` | planned |
 | 4 | SQLite memory, notes, renames, `aria report` | planned |
 | 5 | Token/cost display, .NET and APK support, MCP server | planned |
-| - | Web front-end (FastAPI) | awaiting UI/UX sign-off |
+| - | Web front-end (FastAPI) | approved, not yet built |
+
+## Interface
+
+**The web app is the primary interface** — a three-pane analysis workbench:
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ Aria    pwcheck.exe   PE32+ x86-64   196 KB        [⌘K]  │
+├────────────┬───────────────────────────┬─────────────────┤
+│ FILE       │  check_password           │ CHAT            │
+│ ▸ Overview │  0x140001060              │                 │
+│ ▸ Headers  │ ───────────────────────── │ You: what does  │
+│ ▸ Sections │  int check_password(      │ 0x140001060 do? │
+│ ▾ Imports  │      char *input) {       │                 │
+│   kernel32 │    for (i=0;;i++) {       │ Aria: byte-by-  │
+│   msvcrt   │      if (input[i] !=      │ byte compare... │
+│ ▸ Strings  │          pw[i]) return 0; │                 │
+│ ▸ Notes    │    }                      │                 │
+│            │  }                        │                 │
+│            │ [rename] [note] [xrefs]   │ > ask...        │
+└────────────┴───────────────────────────┴─────────────────┘
+```
+
+- **Left** — the file's structure, navigable.
+- **Centre** — what you are looking at now: decompiled code, a section, a
+  string list. Actions (rename, note, xrefs) act on it.
+- **Right** — the conversation with Aria, which drives the centre pane.
+
+The CLI stays deliberately plain and scriptable; it is the interface for
+pipelines and quick checks, not the one to look at all day. Both front-ends
+read the same `aria/tools/` results, so they can never disagree.
 
 ## Install
 
