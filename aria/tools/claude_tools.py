@@ -1,0 +1,182 @@
+"""Aria's tools, wrapped for Claude.
+
+The functions in the sibling modules return dicts, which is what the CLI and
+the web app want. Claude wants tools with a name, a description and a schema,
+and a string result. This module is the adapter between the two.
+
+Each wrapper:
+
+* is decorated with ``@beta_tool``, so the SDK builds the schema from the type
+  hints and the docstring - the docstring IS the tool description Claude reads,
+  so it is written for Claude, not for us;
+* defaults ``path`` to the file the session is open on, so Claude does not have
+  to repeat it (and cannot typo it) on every call;
+* returns compact JSON, capped, never a traceback.
+
+The docstrings matter more than they look. They are the only instructions
+Claude has about when to reach for each tool.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from anthropic import beta_tool
+
+from aria import session as session_module
+from aria.tools import pe_tools, strings_tool, triage
+
+
+def _resolve(path: str) -> str:
+    """Use the path Claude gave, or fall back to the open file."""
+    if path:
+        return path
+    return str(session_module.active_path())
+
+
+def _emit(tool: str, arguments: dict[str, Any], result: dict[str, Any]) -> str:
+    """Record the call and serialise the result for Claude.
+
+    JSON is used rather than prose because it is compact, unambiguous about
+    structure, and Claude reads it reliably. ``separators`` strips the spaces
+    that json.dumps adds by default - a few percent of the tokens, free.
+    """
+    current = session_module.get_active()
+    if current is not None:
+        current.record(tool, arguments)
+    return json.dumps(result, separators=(",", ":"), default=str)
+
+
+@beta_tool
+def file_info(path: str = "") -> str:
+    """Identify a file: size, MD5 and SHA-256, format, architecture and entropy.
+
+    Call this first on any new file. It tells you whether you are looking at a
+    Windows PE, an ELF, a Mach-O or something that is not an executable at all,
+    and whether the file looks packed (high entropy).
+
+    Args:
+        path: The file to inspect. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit("file_info", {"path": target}, triage.file_info(target))
+
+
+@beta_tool
+def pe_headers(path: str = "") -> str:
+    """Read a Windows PE file's headers, entry point and section table.
+
+    Use this after file_info says the file is a PE. The section table is where
+    packing shows up: a small .text beside a large high-entropy section is the
+    classic shape of a packed binary. Note that the compile time is unreliable
+    and carries a caveat when it is implausible - do not state it as fact.
+
+    Args:
+        path: The file to inspect. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit("pe_headers", {"path": target}, pe_tools.pe_headers(target))
+
+
+@beta_tool
+def list_imports(path: str = "") -> str:
+    """List the DLLs and functions a Windows PE imports, grouped by DLL.
+
+    This is usually the fastest way to guess what a program does: a binary that
+    imports CryptEncrypt and WriteFile is doing something very different from
+    one that imports socket and send. The result includes a "capabilities"
+    summary of the notable imports in plain English.
+
+    Args:
+        path: The file to inspect. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit("list_imports", {"path": target}, pe_tools.list_imports(target))
+
+
+@beta_tool
+def list_exports(path: str = "") -> str:
+    """List the functions a Windows PE exports by name. Normally a DLL.
+
+    An .exe with no exports is normal and not worth remarking on.
+
+    Args:
+        path: The file to inspect. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    return _emit("list_exports", {"path": target}, pe_tools.list_exports(target))
+
+
+@beta_tool
+def find_strings(
+    path: str = "",
+    min_len: int = 5,
+    filter: str = "",
+    limit: int = 0,
+    encoding: str = "both",
+) -> str:
+    """Extract printable strings from a file, with their offsets.
+
+    Covers both ASCII and UTF-16LE, which is how Windows stores most text - an
+    ASCII-only scan misses half of a typical Windows binary. Error messages,
+    file paths, registry keys, URLs and, in a crackme, sometimes the password
+    itself all turn up here.
+
+    Prefer a filter over a large limit: searching for "password" or "http"
+    costs far fewer tokens than pulling back thousands of strings.
+
+    Args:
+        path: The file to inspect. Leave empty to use the file already open.
+        min_len: Shortest run of characters to count as a string.
+        filter: Only return strings containing this text, case-insensitive.
+        limit: Maximum strings to return. 0 uses Aria's configured cap.
+        encoding: "ascii", "utf16", or "both".
+    """
+    target = _resolve(path)
+    arguments = {
+        "path": target,
+        "min_len": min_len,
+        "filter": filter,
+        "limit": limit,
+        "encoding": encoding,
+    }
+    result = strings_tool.find_strings(
+        target,
+        min_len=min_len,
+        filter=filter or None,
+        limit=limit or None,
+        encoding=encoding,
+    )
+    return _emit("find_strings", arguments, result)
+
+
+# The tools handed to the Tool Runner. Order is deliberate and stable: the
+# request is cached by prefix, and tools render before everything else, so
+# shuffling this list would throw away the cache on every call.
+CLAUDE_TOOLS = [
+    file_info,
+    pe_headers,
+    list_imports,
+    list_exports,
+    find_strings,
+]
+
+# Friendly labels for the "Aria is doing X" line the front-ends show.
+TOOL_LABELS = {
+    "file_info": "identifying the file",
+    "pe_headers": "reading the PE headers",
+    "list_imports": "reading the imports",
+    "list_exports": "reading the exports",
+    "find_strings": "searching the strings",
+}
+
+
+def describe_call(name: str, arguments: dict[str, Any] | None = None) -> str:
+    """A short phrase describing a tool call, for display."""
+    label = TOOL_LABELS.get(name, name)
+    if name == "find_strings" and arguments:
+        needle = arguments.get("filter")
+        if needle:
+            return f'searching the strings for "{needle}"'
+    return label
