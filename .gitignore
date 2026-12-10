@@ -22,5 +22,6 @@ reports/
 *.sqlite
 *.sqlite3
 
-# Ghidra project caches (Phase 3)
-.ghidra_projects/
+# Ghidra project caches (Phase 3). Not a dot-directory: Ghidra refuses any
+# path element that starts with a dot.
+ghidra_projects/
