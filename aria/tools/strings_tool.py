@@ -15,6 +15,7 @@ something and cross-reference it later with Ghidra.
 
 from __future__ import annotations
 
+import bisect
 import re
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,50 @@ from aria.tools._common import error, resolve_target
 _ASCII_RUN = rb"[\x20-\x7e\t]{%d,}"
 # UTF-16LE: a printable byte followed by a zero byte, repeated.
 _UTF16_RUN = rb"(?:[\x20-\x7e\t]\x00){%d,}"
+# Any run of two or more printable bytes, used to spot ASCII strings that a
+# UTF-16 match has accidentally eaten into. See _trim_ascii_tail.
+_ASCII_ANY = re.compile(rb"[\x20-\x7e\t]{2,}")
+
+
+def _ascii_spans(data: bytes) -> tuple[list[int], list[tuple[int, int]]]:
+    """Every run of printable ASCII in the file, as (starts, spans)."""
+    spans = [(match.start(), match.end()) for match in _ASCII_ANY.finditer(data)]
+    return [start for start, _ in spans], spans
+
+
+def _starts_inside_ascii_run(
+    offset: int, starts: list[int], spans: list[tuple[int, int]]
+) -> bool:
+    """True if ``offset`` falls inside an ASCII run that began earlier."""
+    index = bisect.bisect_right(starts, offset) - 1
+    if index < 0:
+        return False
+    start, end = spans[index]
+    return start < offset < end
+
+
+def _trim_ascii_tail(
+    start: int,
+    raw: bytes,
+    min_len: int,
+    starts: list[int],
+    spans: list[tuple[int, int]],
+) -> tuple[int, bytes]:
+    """Drop leading wide characters that are really the tail of an ASCII string.
+
+    A NUL-terminated ASCII string sitting immediately before wide text looks
+    like part of it: the final letter of "...fixture.log" plus its terminating
+    NUL is a perfectly good UTF-16LE 'g'. Scanners that ignore this report
+    "gWideStringMarker" instead of "WideStringMarker".
+
+    So if the match begins inside an ASCII run that started earlier, shave off
+    one wide character at a time - but never so far that the string drops below
+    ``min_len``, since then the overlap is probably genuine.
+    """
+    while _starts_inside_ascii_run(start, starts, spans) and len(raw) >= 2 * (min_len + 1):
+        start += 2
+        raw = raw[2:]
+    return start, raw
 
 # Patterns worth pointing out when they show up in a string.
 _CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
@@ -101,13 +146,16 @@ def find_strings(
             )
 
     if encoding in ("utf16", "both"):
+        starts, spans = _ascii_spans(data)
         for match in re.finditer(_UTF16_RUN % min_len, data):
-            text = match.group().decode("utf-16-le", errors="replace")
+            offset, raw = _trim_ascii_tail(
+                match.start(), match.group(), min_len, starts, spans
+            )
             found.append(
                 {
-                    "offset": match.start(),
+                    "offset": offset,
                     "encoding": "utf-16le",
-                    "text": text,
+                    "text": raw.decode("utf-16-le", errors="replace"),
                 }
             )
 
