@@ -184,7 +184,10 @@ def info(
         header_table.add_column(overflow="fold")
         header_table.add_row("Kind", "DLL" if headers["is_dll"] else "EXE")
         header_table.add_row("Subsystem", headers["subsystem"])
-        header_table.add_row("Compiled", headers["compile_time"])
+        compiled = headers["compile_time"]
+        if headers.get("compile_time_note"):
+            compiled += f"\n[yellow]{headers['compile_time_note']}[/yellow]"
+        header_table.add_row("Compiled", compiled)
         header_table.add_row("Image base", headers["image_base"])
         header_table.add_row("Entry point", f"{headers['entry_point_va']}  (RVA {headers['entry_point_rva']})")
         header_table.add_row("Defences", ", ".join(headers["dll_characteristics"]) or "none flagged")
