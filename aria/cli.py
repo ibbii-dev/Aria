@@ -312,6 +312,142 @@ def _print_strings(path: Path, limit: int, min_len: int, filter: str | None) -> 
 
 
 # ---------------------------------------------------------------------------
+# aria analyze / aria chat  (Phase 2)
+# ---------------------------------------------------------------------------
+def _open_session(path: Path):
+    """Open a session for a file, or exit with a readable message."""
+    from aria.session import Session
+
+    try:
+        return Session.open(path)
+    except FileNotFoundError as exc:
+        _fail(str(exc))
+    except OSError as exc:
+        _fail(f"Could not open {path}: {exc}")
+
+
+def _tool_reporter():
+    """A callback that prints what Aria is doing as it works."""
+    from aria.tools.claude_tools import describe_call
+
+    def report(name: str, arguments: dict) -> None:
+        console.print(f"[dim]  ... {describe_call(name, arguments)}[/dim]")
+
+    return report
+
+
+def _run(user_message: str, *, history=None, system=None):
+    """Shared by analyze and chat: run the agent, print, handle failures."""
+    from aria.agent import AriaApiError, AriaAuthError, run_agent
+    from aria.prompts import ARIA_SYSTEM_PROMPT
+
+    try:
+        return run_agent(
+            user_message,
+            history=history,
+            system=system or ARIA_SYSTEM_PROMPT,
+            on_tool=_tool_reporter(),
+            on_text=lambda chunk: console.print(chunk, end=""),
+        )
+    except (AriaAuthError, AriaApiError) as exc:
+        console.print()
+        _fail(str(exc))
+
+
+@app.command()
+def analyze(
+    path: Annotated[Path, typer.Argument(help="The file to analyse.")],
+) -> None:
+    """Have Aria look at a file and write an overview.
+
+    Aria chooses which tools to use and in what order. It never runs the file.
+    """
+    from aria.prompts import ANALYZE_PROMPT
+    from aria.session import reset_active, set_active
+
+    session = _open_session(path)
+    token = set_active(session)
+    try:
+        console.print(f"[bold]Analysing[/bold] {session.path.name}")
+        console.print(f"[dim]SHA-256 {session.sha256}[/dim]\n")
+
+        result = _run(ANALYZE_PROMPT)
+
+        console.print()
+        if result.refused:
+            console.print(
+                Panel(result.display_text, title="Declined", border_style="yellow")
+            )
+        if result.hit_iteration_limit:
+            console.print(
+                "[yellow]Aria stopped at the tool-call limit. Ask a narrower "
+                "question to go further.[/yellow]"
+            )
+        console.print(
+            f"\n[dim]{result.model} - {len(result.tool_calls)} tool calls, "
+            f"{result.input_tokens} in / {result.output_tokens} out tokens[/dim]"
+        )
+    finally:
+        reset_active(token)
+
+
+@app.command()
+def chat(
+    path: Annotated[Path, typer.Argument(help="The file to ask about.")],
+) -> None:
+    """Ask Aria questions about a file, back and forth.
+
+    Type 'exit' or press Ctrl-C to leave. History is kept for the session;
+    saving it between runs arrives in Phase 4.
+    """
+    from aria.session import reset_active, set_active
+
+    session = _open_session(path)
+    token = set_active(session)
+    history: list = []
+
+    try:
+        console.print(f"[bold]Aria[/bold] - {session.path.name}")
+        console.print(f"[dim]SHA-256 {session.sha256}[/dim]")
+        console.print("[dim]Ask a question, or 'exit' to leave.[/dim]\n")
+
+        while True:
+            try:
+                question = console.input("[bold cyan]> [/bold cyan]").strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print("\n[dim]Bye.[/dim]")
+                return
+
+            if not question:
+                continue
+            if question.lower() in {"exit", "quit", ":q"}:
+                console.print("[dim]Bye.[/dim]")
+                return
+
+            console.print()
+            result = _run(question, history=history)
+            console.print()
+
+            if result.refused:
+                console.print(
+                    Panel(result.display_text, title="Declined", border_style="yellow")
+                )
+
+            # Keep the thread going. Only the prose is replayed: the tool
+            # results stay out of history, which keeps later turns cheap.
+            history.append({"role": "user", "content": question})
+            if result.text:
+                history.append({"role": "assistant", "content": result.text})
+
+            console.print(
+                f"[dim]{len(result.tool_calls)} tool calls, "
+                f"{result.input_tokens} in / {result.output_tokens} out tokens[/dim]\n"
+            )
+    finally:
+        reset_active(token)
+
+
+# ---------------------------------------------------------------------------
 # aria effort  (a convenience for trying effort levels)
 # ---------------------------------------------------------------------------
 @app.command()
