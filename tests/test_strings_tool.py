@@ -72,6 +72,33 @@ class TestUtf16Strings:
         assert found, "the UTF-16 marker should be found"
         assert found[0]["encoding"] == "utf-16le"
 
+    def test_ascii_tail_is_not_eaten_by_the_wide_scan(self, tmp_path):
+        """A C-string's last letter plus its NUL looks like one wide character.
+
+        Without the trim, scanning this file reports "gWideHello" - the "g"
+        being the end of "fixture.log", not part of the wide string at all.
+        """
+        path = tmp_path / "adjacent.bin"
+        path.write_bytes(
+            b"C:\\temp\\fixture.log\x00" + "WideHello".encode("utf-16-le") + b"\x00\x00"
+        )
+        result = find_strings(path, min_len=5)
+        found = texts(result)
+        assert "WideHello" in found
+        assert "gWideHello" not in found
+        # The ASCII string either side of it is still reported in full.
+        assert "C:\\temp\\fixture.log" in found
+
+    def test_offset_moves_with_the_trim(self, tmp_path):
+        path = tmp_path / "adjacent.bin"
+        payload = b"abc.log\x00" + "WideHello".encode("utf-16-le")
+        path.write_bytes(payload)
+        result = find_strings(path, min_len=5)
+        entry = next(item for item in result["strings"] if item["text"] == "WideHello")
+        # The offset must point at the real start of the wide text, not one
+        # character earlier, or citing it back to the user would be wrong.
+        assert int(entry["offset"], 16) == len(b"abc.log\x00")
+
     def test_encoding_can_be_restricted(self, pwcheck_exe):
         ascii_only = find_strings(pwcheck_exe, encoding="ascii", limit=500)
         assert all(item["encoding"] == "ascii" for item in ascii_only["strings"])
