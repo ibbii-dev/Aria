@@ -551,6 +551,162 @@ def disasm(
 
 
 # ---------------------------------------------------------------------------
+# aria functions / aria decompile / aria xrefs  (Phase 3, Ghidra)
+# ---------------------------------------------------------------------------
+def _require_ghidra() -> None:
+    from aria.tools.ghidra_tools import INSTALL_HELP, is_available
+
+    if not is_available():
+        _fail(INSTALL_HELP)
+
+
+def _with_ghidra(work) -> None:
+    """Run a Ghidra-backed command, then make sure the process actually ends.
+
+    Once JPype has started the JVM, its non-daemon threads keep Python alive
+    forever - the command prints its answer and then hangs. This runs the
+    command, then hands over to finish_command, which ends the process when
+    the JVM is up and does nothing when it is not.
+    """
+    from aria.tools.ghidra_tools import finish_command
+
+    code = 0
+    try:
+        work()
+    except typer.Exit as exit_signal:
+        code = exit_signal.exit_code
+    except KeyboardInterrupt:
+        console.print("\n[dim]Stopped.[/dim]")
+        code = 130
+    finish_command(code)
+    if code:
+        raise typer.Exit(code=code)
+
+
+@app.command()
+def functions(
+    path: Annotated[Path, typer.Argument(help="The binary to analyse.")],
+    filter: Annotated[
+        str | None, typer.Option("--filter", "-f", help="Only matching names.")
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", help="How many to show.")] = 40,
+) -> None:
+    """List the functions Ghidra finds, largest first.
+
+    The first run on a file is slow while Ghidra analyses it; later runs are
+    fast because the analysis is cached.
+    """
+    _with_ghidra(lambda: _functions_impl(path, filter, limit))
+
+
+def _functions_impl(path: Path, filter: str | None, limit: int) -> None:
+    from aria.tools.ghidra_tools import list_functions
+
+    _require_ghidra()
+    console.print("[dim]Analysing with Ghidra (first run on a file is slow)...[/dim]")
+    result = list_functions(path, filter=filter, limit=limit)
+    if "error" in result:
+        _fail(result["error"])
+
+    table = Table(
+        title=f"Functions ({result['function_count']})", title_justify="left"
+    )
+    table.add_column("Address", style="cyan", no_wrap=True)
+    table.add_column("Name", style="bold", overflow="fold")
+    table.add_column("Size", justify="right")
+    table.add_column("", style="dim")
+    for item in result["functions"]:
+        kind = []
+        if item["is_thunk"]:
+            kind.append("thunk")
+        if item["is_external"]:
+            kind.append("external")
+        name = safe(item.get("aria_name") or item["name"])
+        if item.get("aria_name"):
+            name += f" [dim](was {safe(item['name'])})[/dim]"
+        table.add_row(item["address"], name, str(item["size"]), ", ".join(kind))
+    console.print(table)
+    if result.get("truncated_note"):
+        console.print(f"[dim]{result['truncated_note']}[/dim]")
+
+
+@app.command()
+def decompile(
+    path: Annotated[Path, typer.Argument(help="The binary.")],
+    function: Annotated[str, typer.Argument(help="Function name or an address in it.")],
+) -> None:
+    """Decompile a function to C-like source with Ghidra."""
+    _with_ghidra(lambda: _decompile_impl(path, function))
+
+
+def _decompile_impl(path: Path, function: str) -> None:
+    from rich.syntax import Syntax
+
+    from aria.tools.ghidra_tools import decompile_function
+
+    _require_ghidra()
+    console.print("[dim]Decompiling...[/dim]")
+    result = decompile_function(path, function)
+    if "error" in result:
+        _fail(result["error"])
+
+    heading = f"{result['name']} at {result['address']}"
+    if result.get("aria_name"):
+        heading = f"{result['aria_name']} ({heading})"
+    console.print(f"\n[bold]{safe(heading)}[/bold]  [dim]{result['line_count']} lines[/dim]\n")
+    # Syntax takes the code as data, so no escaping is needed here.
+    console.print(Syntax(result["code"], "c", theme="ansi_dark", line_numbers=False))
+
+    console.print(
+        "\n[dim]Reconstructed by Ghidra, not original source. Names like uVar1 "
+        "and types like undefined8 are its guesses.[/dim]"
+    )
+    if result.get("truncated_note"):
+        console.print(f"[dim]{result['truncated_note']}[/dim]")
+
+
+@app.command()
+def xrefs(
+    path: Annotated[Path, typer.Argument(help="The binary.")],
+    address: Annotated[str, typer.Argument(help="The address to look up.")],
+) -> None:
+    """Show what calls or references an address."""
+    _with_ghidra(lambda: _xrefs_impl(path, address))
+
+
+def _xrefs_impl(path: Path, address: str) -> None:
+    from aria.tools.ghidra_tools import get_xrefs
+
+    _require_ghidra()
+    result = get_xrefs(path, address)
+    if "error" in result:
+        _fail(result["error"])
+
+    where = result["address"]
+    if result.get("in_function"):
+        where += f"  (in {result['in_function']})"
+    console.print(f"[bold]{safe(where)}[/bold]\n")
+
+    if not result["references"]:
+        console.print(f"[dim]{result.get('note', 'No references.')}[/dim]")
+        return
+
+    table = Table(
+        title=f"References ({result['reference_count']})", title_justify="left"
+    )
+    table.add_column("From", style="cyan", no_wrap=True)
+    table.add_column("In function", overflow="fold")
+    table.add_column("Type", style="dim")
+    for reference in result["references"]:
+        table.add_row(
+            reference["from"], safe(reference["in_function"] or "-"), safe(reference["type"])
+        )
+    console.print(table)
+    if result.get("truncated_note"):
+        console.print(f"[dim]{result['truncated_note']}[/dim]")
+
+
+# ---------------------------------------------------------------------------
 # aria notes  (Phase 4)
 # ---------------------------------------------------------------------------
 @app.command()
