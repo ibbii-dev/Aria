@@ -195,6 +195,40 @@ def create_app(token: str | None = None, *, agent_runner=None) -> FastAPI:
     ) -> dict[str, Any]:
         return disassemble(store.get(session_id).path, address, count=count)
 
+    # ----- Ghidra -----------------------------------------------------------
+    # These can take a minute on a file Ghidra has not analysed before.
+    @app.get("/api/ghidra/status", dependencies=guarded)
+    def ghidra_status() -> dict[str, Any]:
+        from aria.tools import ghidra_tools
+
+        install = ghidra_tools.ghidra_path()
+        return {
+            "available": ghidra_tools.is_available(),
+            "install_dir": str(install) if install else None,
+        }
+
+    @app.get("/api/session/{session_id}/functions", dependencies=guarded)
+    def session_functions(
+        session_id: str, filter: str | None = None, limit: int | None = None
+    ) -> dict[str, Any]:
+        from aria.tools import ghidra_tools
+
+        return ghidra_tools.list_functions(
+            store.get(session_id).path, filter=filter, limit=limit
+        )
+
+    @app.get("/api/session/{session_id}/decompile", dependencies=guarded)
+    def session_decompile(session_id: str, function: str) -> dict[str, Any]:
+        from aria.tools import ghidra_tools
+
+        return ghidra_tools.decompile_function(store.get(session_id).path, function)
+
+    @app.get("/api/session/{session_id}/xrefs", dependencies=guarded)
+    def session_xrefs(session_id: str, address: str) -> dict[str, Any]:
+        from aria.tools import ghidra_tools
+
+        return ghidra_tools.get_xrefs(store.get(session_id).path, address)
+
     # ----- memory -----------------------------------------------------------
     @app.get("/api/session/{session_id}/notes", dependencies=guarded)
     def session_notes(session_id: str) -> dict[str, Any]:
