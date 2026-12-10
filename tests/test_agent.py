@@ -211,6 +211,33 @@ class TestErrorTranslation:
             run_agent("go", client=RaisingClient(error))
         assert "internet connection" in str(caught.value)
 
+    def test_no_credits_is_not_reported_as_a_bad_request(self, open_session):
+        """A credit problem arrives as a 400 but needs a completely different fix.
+
+        Signing in again or switching to a key would fail identically, so the
+        message must not send the user down that path.
+        """
+        error = anthropic.BadRequestError(
+            "Your credit balance is too low to access the Anthropic API.",
+            response=self._response(400),
+            body=None,
+        )
+        with pytest.raises(AriaApiError) as caught:
+            run_agent("go", client=RaisingClient(error))
+        text = str(caught.value)
+        assert "no credits" in text
+        assert "do not sign in again" in text.lower()
+        assert "platform.claude.com/settings/billing" in text
+
+    def test_an_ordinary_bad_request_still_says_so(self, open_session):
+        error = anthropic.BadRequestError(
+            "messages: must not be empty", response=self._response(400), body=None
+        )
+        with pytest.raises(AriaApiError) as caught:
+            run_agent("go", client=RaisingClient(error))
+        assert "must not be empty" in str(caught.value)
+        assert "credits" not in str(caught.value)
+
     def test_not_found_names_the_model_setting(self, open_session):
         error = anthropic.NotFoundError(
             "no model", response=self._response(404), body=None
