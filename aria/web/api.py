@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from aria import __version__
 from aria.config import settings
 from aria.session import Session, reset_active, set_active
+from aria.storage import get_storage
 from aria.tools import file_info, find_strings, list_exports, list_imports, pe_headers
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -46,6 +47,11 @@ class OpenRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     history: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class NoteRequest(BaseModel):
+    text: str
+    address: str | None = None
 
 
 class SessionStore:
@@ -182,6 +188,41 @@ def create_app(token: str | None = None, *, agent_runner=None) -> FastAPI:
             encoding=encoding,
         )
 
+    # ----- memory -----------------------------------------------------------
+    @app.get("/api/session/{session_id}/notes", dependencies=guarded)
+    def session_notes(session_id: str) -> dict[str, Any]:
+        """Everything Aria remembers about this file, from earlier runs too."""
+        session = store.get(session_id)
+        storage = get_storage()
+        return {
+            "sha256": session.sha256,
+            "notes": storage.read_notes(session.sha256),
+            "renames": storage.read_renames(session.sha256),
+            "summary": storage.summary(session.sha256),
+        }
+
+    @app.post("/api/session/{session_id}/notes", dependencies=guarded)
+    def add_note(session_id: str, body: NoteRequest) -> dict[str, Any]:
+        session = store.get(session_id)
+        storage = get_storage()
+        storage.remember_file(session.sha256, session.path.name, str(session.path))
+        try:
+            note_id = storage.save_note(session.sha256, body.text, body.address or None)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"saved": True, "note_id": note_id}
+
+    @app.delete("/api/session/{session_id}/notes/{note_id}", dependencies=guarded)
+    def remove_note(session_id: str, note_id: int) -> dict[str, bool]:
+        session = store.get(session_id)
+        return {"deleted": get_storage().delete_note(session.sha256, note_id)}
+
+    @app.get("/api/session/{session_id}/history", dependencies=guarded)
+    def session_history(session_id: str) -> dict[str, Any]:
+        """The saved conversation, so the app resumes where it left off."""
+        session = store.get(session_id)
+        return {"messages": get_storage().load_history(session.sha256)}
+
     # ----- chat -------------------------------------------------------------
     @app.post("/api/session/{session_id}/chat", dependencies=guarded)
     def chat(session_id: str, body: ChatRequest) -> StreamingResponse:
@@ -212,6 +253,15 @@ def create_app(token: str | None = None, *, agent_runner=None) -> FastAPI:
                     ),
                     on_text=lambda chunk: events.put({"type": "text", "text": chunk}),
                 )
+                # Remember the exchange, so a later run resumes the thread.
+                storage = get_storage()
+                storage.remember_file(
+                    session.sha256, session.path.name, str(session.path)
+                )
+                storage.save_message(session.sha256, "user", body.message)
+                if result.text:
+                    storage.save_message(session.sha256, "assistant", result.text)
+
                 events.put(
                     {
                         "type": "done",
