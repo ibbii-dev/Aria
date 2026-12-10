@@ -14,6 +14,7 @@ const state = {
   history: [],      // chat turns replayed to the model
   cache: {},        // tool results, so switching views is instant
   busy: false,
+  ghidra: null,     // whether decompilation is available; asked once
 };
 
 const $ = (id) => document.getElementById(id);
@@ -119,12 +120,13 @@ function renderRecents() {
 
 /* ------------------------------------------------------------------- tree */
 const VIEWS = [
-  { id: "overview", label: "Overview" },
-  { id: "headers",  label: "Headers" },
-  { id: "sections", label: "Sections" },
-  { id: "imports",  label: "Imports" },
-  { id: "exports",  label: "Exports" },
-  { id: "strings",  label: "Strings" },
+  { id: "overview",  label: "Overview" },
+  { id: "headers",   label: "Headers" },
+  { id: "sections",  label: "Sections" },
+  { id: "imports",   label: "Imports" },
+  { id: "exports",   label: "Exports" },
+  { id: "functions", label: "Functions" },
+  { id: "strings",   label: "Strings" },
 ];
 
 function buildTree() {
@@ -176,6 +178,11 @@ async function showDetail(view, options = {}) {
     if (view === "imports")  return renderImports(body, sub);
     if (view === "exports")  return renderExports(body, sub);
     if (view === "strings")  return renderStrings(body, sub, options.filter);
+    if (view === "functions") {
+      return options.function
+        ? renderFunctionDetail(body, sub, options.function)
+        : renderFunctions(body, sub);
+    }
   } catch (exception) {
     body.innerHTML = "";
     body.appendChild(errorBox(exception.message));
@@ -409,6 +416,183 @@ async function renderStrings(body, sub, filter) {
     })
   ));
   if (result.truncated_note) body.appendChild(noteBox(result.truncated_note));
+}
+
+/* ------------------------------------------------------------ decompiler */
+/* Ghidra is optional. If it is not installed, say so once and plainly,
+ * rather than surfacing a Java exception for every click. */
+async function ghidraReady(body) {
+  if (state.ghidra === null) {
+    try {
+      state.ghidra = await api("/ghidra/status");
+    } catch (_) {
+      state.ghidra = { available: false };
+    }
+  }
+  if (state.ghidra.available) return true;
+
+  body.innerHTML = "";
+  const note = noteBox(
+    "Ghidra is not configured, so decompilation is unavailable. Everything " +
+    "else on this page works without it.\n\n" +
+    "Install a JDK 25 or newer and Ghidra, then set ARIA_GHIDRA_PATH and " +
+    "restart Aria."
+  );
+  note.style.whiteSpace = "pre-wrap";
+  body.appendChild(note);
+  return false;
+}
+
+function showLoading(body, message) {
+  body.innerHTML = "";
+  const line = document.createElement("div");
+  line.className = "loading";
+  line.textContent = message;
+  body.appendChild(line);
+}
+
+async function renderFunctions(body, sub) {
+  if (!(await ghidraReady(body))) return;
+
+  showLoading(
+    body,
+    "Analysing with Ghidra… the first run on a file can take a minute."
+  );
+
+  const result = await api(`/session/${state.sessionId}/functions?limit=300`);
+  body.innerHTML = "";
+  if (result.error) return body.appendChild(errorBox(result.error));
+
+  sub.textContent = `${result.function_count} functions`;
+  setCount("functions", result.function_count);
+
+  if (!result.functions.length) {
+    return body.appendChild(noteBox("Ghidra found no functions in this file."));
+  }
+
+  const rows = result.functions.map((item) => {
+    const name = document.createElement("span");
+    name.textContent = item.aria_name || item.name;
+    if (item.aria_name) {
+      const was = document.createElement("span");
+      was.style.color = "var(--faint)";
+      was.textContent = `  (was ${item.name})`;
+      name.appendChild(was);
+    }
+    const kinds = [];
+    if (item.is_thunk) kinds.push("thunk");
+    if (item.is_external) kinds.push("external");
+    return { item, cells: [item.address, name, item.size, kinds.join(", ")] };
+  });
+
+  const element = table(["Address", "Name", "Size", ""], rows.map((r) => r.cells));
+  // Make each row open that function.
+  element.querySelectorAll("tbody tr").forEach((tr, index) => {
+    tr.className = "row-link";
+    tr.onclick = () =>
+      showDetail("functions", { function: rows[index].item.address });
+  });
+  body.appendChild(element);
+
+  if (result.truncated_note) body.appendChild(noteBox(result.truncated_note));
+}
+
+/* Ghidra's own names - FUN_14000105e, DAT_140002016 - and bare addresses are
+ * the navigation in decompiled code. Make them clickable rather than leaving
+ * the reader to copy them out by hand. */
+function renderCode(code) {
+  const pre = document.createElement("pre");
+  pre.className = "code";
+  const pattern = /\b(?:FUN|LAB|DAT|UNK|PTR)_[0-9a-fA-F]{4,}\b|\b0x[0-9a-fA-F]{4,}\b/g;
+
+  let index = 0;
+  let match;
+  while ((match = pattern.exec(code)) !== null) {
+    pre.appendChild(document.createTextNode(code.slice(index, match.index)));
+    const token = match[0];
+    const button = document.createElement("button");
+    button.className = "sym";
+    button.textContent = token;
+
+    if (token.startsWith("FUN_")) {
+      button.title = "Decompile this function";
+      button.onclick = () => showDetail("functions", { function: token });
+    } else {
+      button.title = "Copy";
+      button.onclick = () => {
+        navigator.clipboard?.writeText(token);
+        button.classList.add("copied");
+        setTimeout(() => button.classList.remove("copied"), 900);
+      };
+    }
+    pre.appendChild(button);
+    index = match.index + token.length;
+  }
+  pre.appendChild(document.createTextNode(code.slice(index)));
+  return pre;
+}
+
+async function renderFunctionDetail(body, sub, which) {
+  if (!(await ghidraReady(body))) return;
+
+  showLoading(body, `Decompiling ${which}…`);
+
+  const result = await api(
+    `/session/${state.sessionId}/decompile?function=${encodeURIComponent(which)}`
+  );
+  body.innerHTML = "";
+
+  const back = document.createElement("button");
+  back.className = "back";
+  back.textContent = "← All functions";
+  back.onclick = () => showDetail("functions");
+  body.appendChild(back);
+
+  if (result.error) return body.appendChild(errorBox(result.error));
+
+  $("detail-title").textContent = result.aria_name || result.name;
+  sub.textContent = `${result.address} · ${result.size} bytes · ${result.line_count} lines`;
+
+  body.appendChild(renderCode(result.code));
+
+  if (result.truncated_note) body.appendChild(noteBox(result.truncated_note));
+
+  body.appendChild(noteBox(
+    "Reconstructed by Ghidra, not original source. Names like uVar1 and " +
+    "types like undefined8 are its guesses."
+  ));
+
+  // Who calls this - the other half of understanding a function.
+  const heading = document.createElement("h3");
+  heading.className = "section-heading";
+  heading.textContent = "References to this function";
+  body.appendChild(heading);
+
+  const xrefHost = document.createElement("div");
+  body.appendChild(xrefHost);
+  xrefHost.innerHTML = `<p class="empty">Looking…</p>`;
+
+  try {
+    const xrefs = await api(
+      `/session/${state.sessionId}/xrefs?address=${encodeURIComponent(result.address)}`
+    );
+    xrefHost.innerHTML = "";
+    if (xrefs.error) {
+      xrefHost.appendChild(errorBox(xrefs.error));
+    } else if (!xrefs.references.length) {
+      xrefHost.appendChild(noteBox(xrefs.note || "Nothing references this."));
+    } else {
+      xrefHost.appendChild(table(
+        ["From", "In function", "Type"],
+        xrefs.references.map((item) => [
+          addr(item.from), item.in_function || "-", item.type,
+        ])
+      ));
+    }
+  } catch (exception) {
+    xrefHost.innerHTML = "";
+    xrefHost.appendChild(errorBox(exception.message));
+  }
 }
 
 function setCount(view, value) {
