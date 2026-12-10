@@ -1,0 +1,26 @@
+# Secrets - never commit real credentials
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Generated test binaries (built on demand by tests/conftest.py)
+tests/fixtures/*.exe
+tests/fixtures/*.dll
+
+# Generated reports (Phase 4)
+reports/
+
+# Aria's local database (Phase 4)
+*.sqlite
+*.sqlite3
+
+# Ghidra project caches (Phase 3)
+.ghidra_projects/
