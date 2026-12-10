@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aria"
+version = "0.1.0"
+description = "Aria - an AI reverse engineering assistant for static analysis of compiled programs"
+requires-python = ">=3.12"
+readme = "README.md"
+
+dependencies = [
+    # --- AI ---
+    "anthropic",          # official Anthropic SDK (Claude)
+    # --- binary parsing ---
+    "pefile",             # Windows PE headers / imports / exports
+    "lief",               # PE / ELF / Mach-O (used as optional enrichment)
+    "capstone",           # disassembly (used from Phase 3)
+    # --- CLI / UI ---
+    "typer",              # command line interface
+    "rich",               # coloured tables and output
+    # --- web front-end ---
+    "fastapi",            # web API
+    "uvicorn",            # web server
+    # --- misc ---
+    "python-dotenv",      # read .env for local settings
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+# Ghidra support arrives in Phase 3. Installed separately because it needs a JDK.
+ghidra = ["pyghidra"]
+
+[project.scripts]
+aria = "aria.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["aria*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
