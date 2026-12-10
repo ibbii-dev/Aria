@@ -26,7 +26,7 @@ from anthropic import beta_tool
 
 from aria import session as session_module
 from aria.storage import get_storage
-from aria.tools import pe_tools, strings_tool, triage
+from aria.tools import disasm, pe_tools, strings_tool, triage
 
 
 def _active_sha() -> str:
@@ -163,6 +163,31 @@ def find_strings(
 
 
 @beta_tool
+def disassemble(address: str, count: int = 40, path: str = "") -> str:
+    """Disassemble the machine instructions at an address.
+
+    Use this to see exactly what the code does at a specific place: which
+    comparison a branch depends on, what a function actually calls, whether a
+    check can be satisfied. Start from the entry point that pe_headers
+    reports, or from an address you have already identified.
+
+    Rip-relative operands are resolved for you, so a reference to a string
+    shows the string, and an indirect call shows which imported function it
+    calls. Read those before guessing.
+
+    Args:
+        address: where to start, e.g. "0x140001060". A VA or an RVA.
+        count: how many instructions to return, up to 200.
+        path: the file. Leave empty to use the file already open.
+    """
+    target = _resolve(path)
+    arguments = {"path": target, "address": address, "count": count}
+    return _emit(
+        "disassemble", arguments, disasm.disassemble(target, address, count=count)
+    )
+
+
+@beta_tool
 def save_note(text: str, address: str = "") -> str:
     """Record a finding about this file so it survives between sessions.
 
@@ -251,6 +276,7 @@ CLAUDE_TOOLS = [
     list_imports,
     list_exports,
     find_strings,
+    disassemble,
     read_notes,
     save_note,
     rename_function,
@@ -263,6 +289,7 @@ TOOL_LABELS = {
     "list_imports": "reading the imports",
     "list_exports": "reading the exports",
     "find_strings": "searching the strings",
+    "disassemble": "disassembling",
     "read_notes": "recalling earlier findings",
     "save_note": "saving a note",
     "rename_function": "naming a function",
@@ -276,6 +303,10 @@ def describe_call(name: str, arguments: dict[str, Any] | None = None) -> str:
         needle = arguments.get("filter")
         if needle:
             return f'searching the strings for "{needle}"'
+    if name == "disassemble" and arguments:
+        where = arguments.get("address")
+        if where:
+            return f"disassembling {where}"
     if name == "rename_function" and arguments:
         new_name = arguments.get("new_name")
         address = arguments.get("address")
