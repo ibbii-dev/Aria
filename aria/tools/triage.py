@@ -89,14 +89,22 @@ def shannon_entropy(histogram: Counter) -> float:
     return entropy
 
 
-def describe_entropy(entropy: float) -> str:
-    """A plain-English reading of an entropy value."""
+def describe_entropy(entropy: float, *, is_executable: bool = True) -> str:
+    """A plain-English reading of an entropy value.
+
+    The reading depends on what the file is. 5.0 bits per byte is unremarkable
+    for a compiled program and equally unremarkable for English prose, so the
+    description must not call a Markdown file "typical for a compiled
+    program" - Aria would repeat that as a finding.
+    """
     if entropy < 1.0:
         return "almost all one byte value - padding, or a sparse blob"
     if entropy < 4.5:
         return "low - mostly text, tables or padding"
     if entropy < 6.5:
-        return "typical for an ordinary compiled program"
+        if is_executable:
+            return "typical for an ordinary compiled program"
+        return "mid-range - ordinary text, markup or mixed data"
     if entropy < 7.2:
         return "high - lots of compressed or packed data mixed in"
     return "very high - likely packed, compressed or encrypted"
@@ -243,7 +251,9 @@ def file_info(path: str | Path) -> dict[str, Any]:
         "md5": hashes["md5"],
         "sha256": hashes["sha256"],
         "entropy": round(entropy, 3),
-        "entropy_note": describe_entropy(entropy),
+        "entropy_note": describe_entropy(
+            entropy, is_executable=detected["is_executable_format"]
+        ),
         **detected,
     }
     result.update(_lief_enrichment(target))
