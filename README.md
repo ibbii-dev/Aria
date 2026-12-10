@@ -37,7 +37,28 @@ program being analysed.**
 | 3 | Ghidra: `list_functions`, `decompile_function`, `get_xrefs`, `disassemble` | planned |
 | 4 | SQLite memory, notes, renames, `aria report` | planned |
 | 5 | Token/cost display, .NET and APK support, MCP server | planned |
-| - | Web front-end (FastAPI) | approved, not yet built |
+| - | Web app + HTTP API, installable on a phone | built |
+| - | Flutter mobile client | planned, needs the Android toolchain |
+
+## On your phone
+
+Aria analyses files on the machine it runs on. A phone cannot run Ghidra and
+does not have your binaries on it, so **the phone is a client and your PC does
+the work**. Both the web app and the future Flutter app talk to the same HTTP
+API, so they cannot drift apart.
+
+```powershell
+aria web --host 0.0.0.0
+```
+
+That prints a link containing an access token. Open it on your phone, on the
+same Wi-Fi, then use **Add to Home Screen** — Aria installs with its own icon
+and runs full screen, with no browser chrome.
+
+> **The token is a password.** Off localhost, this server reads files on your
+> PC and serves them over the network, and the token is the only thing
+> protecting them. Stop the server when you are done. `aria web` refuses
+> `--no-token` on any address but localhost.
 
 ## Interface
 
