@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E1116">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Aria">
+<title>Aria</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<!-- Shown until a file is open. -->
+<section id="launch" class="launch">
+  <div class="launch-card">
+    <h1 class="wordmark">Aria</h1>
+    <p class="tagline">Reverse engineering assistant &middot; static analysis only</p>
+
+    <label class="field">
+      <span class="field-label">File to analyse</span>
+      <input id="path-input" type="text" spellcheck="false" autocapitalize="off"
+             placeholder="D:\samples\crackme1.exe">
+    </label>
+    <button id="open-btn" class="primary">Open</button>
+
+    <p id="launch-error" class="error" hidden></p>
+
+    <details class="recents" id="recents-wrap" hidden>
+      <summary>Recent files</summary>
+      <ul id="recents"></ul>
+    </details>
+
+    <p class="footnote">
+      The file is read on the machine running Aria, not on this device.
+      Nothing is executed.
+    </p>
+  </div>
+</section>
+
+<!-- The workbench. Three panes on a desktop, three tabs on a phone. -->
+<main id="workbench" class="workbench" hidden>
+
+  <header class="topbar">
+    <button id="back-btn" class="icon-btn" title="Close this file" aria-label="Close this file">&#8592;</button>
+    <div class="topbar-id">
+      <div class="topbar-name" id="file-name">&nbsp;</div>
+      <div class="topbar-meta" id="file-meta">&nbsp;</div>
+    </div>
+    <button id="menu-btn" class="icon-btn" title="Details" aria-label="Details">&#8942;</button>
+  </header>
+
+  <!-- Pane 1: the file's structure -->
+  <nav class="pane pane-file" id="pane-file" aria-label="File structure">
+    <div id="tree"></div>
+  </nav>
+
+  <!-- Pane 2: whatever is being looked at now -->
+  <section class="pane pane-detail" id="pane-detail" aria-label="Detail">
+    <div class="detail-head">
+      <h2 id="detail-title">Overview</h2>
+      <div id="detail-sub" class="detail-sub"></div>
+    </div>
+    <div id="detail-body" class="detail-body"></div>
+  </section>
+
+  <!-- Pane 3: the conversation -->
+  <section class="pane pane-chat" id="pane-chat" aria-label="Chat with Aria">
+    <div id="messages" class="messages"></div>
+    <form id="chat-form" class="composer" autocomplete="off">
+      <input id="chat-input" type="text" placeholder="Ask Aria&hellip;"
+             spellcheck="false" autocapitalize="sentences">
+      <button id="send-btn" type="submit" class="send" aria-label="Send">&#10148;</button>
+    </form>
+  </section>
+
+  <!-- Phone only -->
+  <nav class="tabbar" role="tablist" aria-label="Views">
+    <button class="tab" data-pane="chat" role="tab" aria-selected="true">
+      <span class="tab-icon">&#128172;</span><span class="tab-label">Chat</span>
+    </button>
+    <button class="tab" data-pane="detail" role="tab" aria-selected="false">
+      <span class="tab-icon">&#128196;</span><span class="tab-label">Code</span>
+    </button>
+    <button class="tab" data-pane="file" role="tab" aria-selected="false">
+      <span class="tab-icon">&#128269;</span><span class="tab-label">File</span>
+    </button>
+  </nav>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>
