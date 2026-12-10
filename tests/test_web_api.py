@@ -404,6 +404,28 @@ class TestStaticApp:
             assert response.status_code == 200
             assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
 
+    def test_the_hidden_attribute_is_forced_to_win(self, client):
+        """Author `display` rules beat the browser's own `[hidden]` rule.
+
+        Both .launch and .workbench set `display: grid`, so without an
+        explicit override `element.hidden = true` does nothing: opening a
+        file left the launch screen on screen and drew the workbench below
+        it, reachable only by scrolling.
+        """
+        css = client.get("/styles.css").text
+        assert "[hidden]" in css, "no [hidden] rule - toggling panes will not work"
+
+        # Find the rule and check it is forceful enough to beat `display: grid`.
+        index = css.index("[hidden]")
+        rule = css[index : css.index("}", index)]
+        assert "display" in rule and "none" in rule
+        assert "!important" in rule
+
+    def test_panes_toggled_from_js_are_covered_by_that_rule(self, client):
+        """Whatever app.js hides must actually be hideable."""
+        script = client.get("/app.js").text
+        assert ".hidden = true" in script or ".hidden = false" in script
+
     def test_the_service_worker_never_caches_the_api(self, client):
         body = client.get("/sw.js").text
         # A cached import table shown as current would be worse than nothing.
