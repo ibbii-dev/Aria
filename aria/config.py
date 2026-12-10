@@ -21,6 +21,25 @@ from dotenv import load_dotenv
 load_dotenv(override=False)
 
 
+def _clear_blank_credentials() -> None:
+    """Remove credential variables that are present but empty.
+
+    A .env with a bare `ANTHROPIC_API_KEY=` line puts an empty string into the
+    environment. The SDK resolves credentials in order - API key, then auth
+    token, then an `ant auth login` profile - and an empty key still counts as
+    "set", so it shadows a perfectly good browser sign-in and the call fails
+    with a confusing authentication error.
+
+    Treating empty as absent is what the user meant by leaving it blank.
+    """
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        if name in os.environ and not os.environ[name].strip():
+            del os.environ[name]
+
+
+_clear_blank_credentials()
+
+
 def _env_str(name: str, default: str) -> str:
     value = os.environ.get(name, "").strip()
     return value or default
