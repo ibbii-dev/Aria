@@ -5,7 +5,9 @@
  * current would be worse than no answer at all.
  */
 
-const CACHE = "aria-shell-v1";
+// Bump this whenever a shell file changes, or browsers keep serving the old
+// one from cache and the fix never reaches anybody.
+const CACHE = "aria-shell-v2";
 const SHELL = [
   "/",
   "/index.html",
