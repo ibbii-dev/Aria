@@ -31,6 +31,23 @@ class TestShannonEntropy:
         assert "typical" in describe_entropy(5.5)
         assert "packed" in describe_entropy(7.9)
 
+    def test_mid_range_description_depends_on_the_file_type(self):
+        """5 bits/byte is unremarkable for a program and for prose alike.
+
+        Calling a Markdown file "typical for a compiled program" would be a
+        finding Aria then repeats back as fact.
+        """
+        assert "compiled program" in describe_entropy(5.0, is_executable=True)
+        assert "compiled program" not in describe_entropy(5.0, is_executable=False)
+        assert "text" in describe_entropy(5.0, is_executable=False)
+
+    def test_extremes_read_the_same_either_way(self):
+        # Only the ambiguous middle band depends on the file type.
+        for value in (0.5, 3.0, 7.0, 7.9):
+            assert describe_entropy(value, is_executable=True) == describe_entropy(
+                value, is_executable=False
+            )
+
 
 class TestFileInfoErrors:
     def test_missing_file(self, tmp_path):
@@ -99,6 +116,8 @@ class TestFileInfoOnOtherFormats:
         assert result["is_executable_format"] is False
         # Text is low entropy.
         assert result["entropy"] < 5.0
+        # ...and must not be described in terms of compiled programs.
+        assert "compiled program" not in result["entropy_note"]
 
     def test_synthetic_elf64(self, tmp_path):
         # Hand-build just enough of an ELF header to be identified.
