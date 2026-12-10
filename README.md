@@ -34,8 +34,8 @@ program being analysed.**
 | 0 | Project setup, `aria hello` | built |
 | 1 | Triage tools (`file_info`, `pe_headers`, `list_imports`, `list_exports`, `find_strings`), `aria info` | built |
 | 2 | The AI agent: Tool Runner, `aria analyze`, `aria chat` | next |
-| 3 | Ghidra: `list_functions`, `decompile_function`, `get_xrefs`, `disassemble` | planned |
-| 4 | SQLite memory, notes, renames, `aria report` | planned |
+| 3 | Ghidra: `list_functions`, `decompile_function`, `get_xrefs`, `disassemble` | built |
+| 4 | SQLite memory, notes and renames | built (`aria report` outstanding) |
 | 5 | Token/cost display, .NET and APK support, MCP server | planned |
 | - | Web app + HTTP API, installable on a phone | built |
 | - | Flutter mobile client | planned, needs the Android toolchain |
@@ -137,6 +137,39 @@ aria info .\sample.exe --filter password      # only strings mentioning password
 
 `aria info` output is deliberately plain — the interface design is under
 review.
+
+## Ghidra (decompilation)
+
+Ghidra is free and open source, and it is what turns machine code back into
+readable C. Aria works without it — everything except `decompile`, `functions`
+and `xrefs` needs no JVM — but it is worth installing.
+
+**Ghidra 12 requires JDK 25 or newer.** An older JDK fails with an unhelpful
+non-zero exit from a launcher jar, so check this first.
+
+```powershell
+winget install EclipseAdoptium.Temurin.25.JDK
+# Download Ghidra from https://ghidra-sre.org and unzip it, then:
+# in .env, or as an environment variable:
+#   ARIA_GHIDRA_PATH=D:\Tools\ghidra_12.2_PUBLIC
+pip install "D:\Tools\ghidra_12.2_PUBLIC\Ghidra\Features\PyGhidra\pypkg\dist\pyghidra-3.2.0-py3-none-any.whl"
+```
+
+Install the `pyghidra` wheel **bundled with your Ghidra** rather than the one
+on PyPI: it is guaranteed to match the Ghidra you have.
+
+```powershell
+aria functions .\sample.exe              # what functions exist
+aria decompile .\sample.exe 0x140001060  # read one as C
+aria xrefs .\sample.exe 0x140001060      # what calls it
+```
+
+The first command on a file is slow (tens of seconds) while Ghidra analyses
+it. The analysis is cached per file under `ghidra_projects/`, keyed by
+SHA-256, so everything after that is sub-second.
+
+> That directory deliberately has no leading dot: Ghidra rejects any path
+> containing an element that starts with `.`.
 
 ## Tests
 
