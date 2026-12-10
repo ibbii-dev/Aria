@@ -47,6 +47,9 @@ class TestSchemas:
             "list_exports",
             "find_strings",
             "disassemble",
+            "list_functions",
+            "decompile_function",
+            "get_xrefs",
             "read_notes",
             "save_note",
             "rename_function",
@@ -69,6 +72,9 @@ class TestSchemas:
             "list_exports",
             "find_strings",
             "disassemble",
+            "list_functions",
+            "decompile_function",
+            "get_xrefs",
             "read_notes",
             "save_note",
             "rename_function",
@@ -168,4 +174,13 @@ class TestDescribeCall:
         assert 'password' in label
 
     def test_unknown_tool_falls_back_to_its_name(self):
-        assert claude_tools.describe_call("decompile_function") == "decompile_function"
+        # Deliberately a name no tool will ever have: the previous example
+        # here was "decompile_function", which later became a real tool and
+        # broke this test.
+        assert claude_tools.describe_call("not_a_real_tool_xyz") == "not_a_real_tool_xyz"
+
+    def test_every_registered_tool_has_a_friendly_label(self):
+        """A missing label shows a raw function name in the UI."""
+        for tool in claude_tools.CLAUDE_TOOLS:
+            name = getattr(tool, "name", None) or tool.__name__
+            assert name in claude_tools.TOOL_LABELS, f"{name} has no display label"
