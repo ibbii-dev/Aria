@@ -28,6 +28,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -45,8 +46,19 @@ console = Console()
 
 def _fail(message: str) -> None:
     """Print an error and exit with a non-zero status."""
-    console.print(f"[bold red]Error:[/bold red] {message}")
+    console.print(f"[bold red]Error:[/bold red] {escape(message)}")
     raise typer.Exit(code=1)
+
+
+def safe(value) -> str:
+    """Escape text that came out of a binary before rich renders it.
+
+    Rich treats square brackets as markup. Disassembly operands are full of
+    them - `lea rdx, [rip + 0xfb1]` had its operand silently swallowed - and
+    a file could just as easily contain a string like "[bold red]". Anything
+    read from a file goes through here.
+    """
+    return escape("" if value is None else str(value))
 
 
 # ---------------------------------------------------------------------------
@@ -149,10 +161,14 @@ def info(
     table = Table(title=f"File: {identity['name']}", show_header=False, title_justify="left")
     table.add_column(style="bold cyan", no_wrap=True)
     table.add_column(overflow="fold")
-    table.add_row("Path", identity["path"])
+    table.add_row("Path", safe(identity["path"]))
     table.add_row("Size", f"{identity['size_human']}  ({identity['size_bytes']} bytes)")
-    table.add_row("Format", identity["format"] + (f" - {identity['format_detail']}" if identity.get("format_detail") else ""))
-    table.add_row("Architecture", str(identity["architecture"]))
+    table.add_row(
+        "Format",
+        safe(identity["format"])
+        + (f" - {safe(identity['format_detail'])}" if identity.get("format_detail") else ""),
+    )
+    table.add_row("Architecture", safe(identity["architecture"]))
     table.add_row("MD5", identity["md5"])
     table.add_row("SHA-256", identity["sha256"])
     table.add_row("Entropy", f"{identity['entropy']}  ({identity['entropy_note']})")
@@ -211,7 +227,7 @@ def info(
             )
             entropy = section["entropy"]
             section_table.add_row(
-                section["name"],
+                safe(section["name"]),
                 section["virtual_address"],
                 str(section["virtual_size"]),
                 str(section["raw_size"]),
@@ -236,8 +252,10 @@ def info(
         import_table.add_column("DLL", style="bold")
         import_table.add_column("Functions", overflow="fold")
         for group in imports["imports"]:
-            names = ", ".join(function["name"] for function in group["functions"])
-            label = group["dll"] + (" [dim](delay)[/dim]" if group["delay_loaded"] else "")
+            names = ", ".join(safe(function["name"]) for function in group["functions"])
+            label = safe(group["dll"]) + (
+                " [dim](delay)[/dim]" if group["delay_loaded"] else ""
+            )
             import_table.add_row(label, names or "[dim](truncated)[/dim]")
         console.print()
         console.print(import_table)
@@ -245,7 +263,7 @@ def info(
         if imports["capabilities"]:
             console.print(
                 Panel(
-                    "\n".join(f"- {capability}" for capability in imports["capabilities"]),
+                    "\n".join(f"- {safe(capability)}" for capability in imports["capabilities"]),
                     title="What the imports suggest",
                     border_style="blue",
                     title_align="left",
@@ -265,7 +283,7 @@ def info(
         export_table.add_column("Address")
         for export in exports["exports"]:
             export_table.add_row(
-                export["name"], str(export["ordinal"]), export["address"] or "-"
+                safe(export["name"]), str(export["ordinal"]), export["address"] or "-"
             )
         console.print()
         console.print(export_table)
@@ -299,7 +317,9 @@ def _print_strings(path: Path, limit: int, min_len: int, filter: str | None) -> 
         table.add_row(
             item["offset"],
             "A" if item["encoding"] == "ascii" else "W",
-            item["text"],
+            # Strings come straight out of the file and routinely contain
+            # square brackets, so they must never be read as markup.
+            safe(item["text"]),
             ", ".join(item["tags"]),
         )
     console.print()
@@ -463,6 +483,74 @@ def chat(
 
 
 # ---------------------------------------------------------------------------
+# aria disasm  (Phase 3)
+# ---------------------------------------------------------------------------
+@app.command()
+def disasm(
+    path: Annotated[Path, typer.Argument(help="The binary to disassemble.")],
+    address: Annotated[
+        str | None,
+        typer.Argument(help="Where to start. Defaults to the entry point."),
+    ] = None,
+    count: Annotated[int, typer.Option("--count", "-n", help="Instructions to show.")] = 30,
+) -> None:
+    """Disassemble machine code at an address. No AI, and no Ghidra needed.
+
+    References are resolved: a pointer to a string shows the string, and an
+    indirect call shows which imported function it calls.
+    """
+    from aria.tools.disasm import disassemble as run_disasm
+
+    start = address
+    if start is None:
+        headers = pe_headers(path)
+        if "error" in headers:
+            _fail(
+                headers["error"]
+                + "\nGive an address explicitly, e.g. aria disasm file.exe 0x1000"
+            )
+        start = headers["entry_point_va"]
+        console.print(f"[dim]No address given; starting at the entry point.[/dim]")
+
+    result = run_disasm(path, start, count=count)
+    if "error" in result:
+        _fail(result["error"])
+
+    console.print(
+        f"[bold]{result['name']}[/bold]  {result['architecture']}  "
+        f"from [cyan]{result['start_address']}[/cyan]\n"
+    )
+
+    table = Table(show_header=True, box=None, pad_edge=False)
+    table.add_column("Address", style="cyan", no_wrap=True)
+    table.add_column("Bytes", style="dim", overflow="fold")
+    # Not no_wrap: when the terminal is narrow, rich shortens a no_wrap column
+    # by cutting the end off - which here is the operand, the part that
+    # matters. Wrapping keeps it.
+    table.add_column("Instruction", overflow="fold", min_width=24)
+    table.add_column("", overflow="fold")
+
+    for item in result["instructions"]:
+        reference = item.get("reference")
+        if reference:
+            comment = f"[green]{safe(reference['summary'])}[/green]"
+        elif item["note"]:
+            comment = f"[dim]{item['note']}[/dim]"
+        else:
+            comment = ""
+        table.add_row(
+            item["address"],
+            item["bytes"],
+            f"[bold]{safe(item['mnemonic'])}[/bold] {safe(item['operands'])}",
+            comment,
+        )
+    console.print(table)
+
+    if result.get("truncated_note"):
+        console.print(f"\n[dim]{result['truncated_note']}[/dim]")
+
+
+# ---------------------------------------------------------------------------
 # aria notes  (Phase 4)
 # ---------------------------------------------------------------------------
 @app.command()
@@ -505,7 +593,11 @@ def notes(
         table.add_column("Address", style="cyan", no_wrap=True)
         table.add_column("Finding", overflow="fold")
         for note in stored_notes:
-            table.add_row(note["created_at"][:10], note["address"] or "-", note["text"])
+            table.add_row(
+                note["created_at"][:10],
+                safe(note["address"] or "-"),
+                safe(note["text"]),
+            )
         console.print(table)
 
     renames = storage.read_renames(session.sha256)
@@ -515,7 +607,11 @@ def notes(
         table.add_column("Name", style="bold")
         table.add_column("Why", overflow="fold")
         for rename in renames:
-            table.add_row(rename["address"], rename["new_name"], rename["reason"] or "-")
+            table.add_row(
+                safe(rename["address"]),
+                safe(rename["new_name"]),
+                safe(rename["reason"] or "-"),
+            )
         console.print()
         console.print(table)
 
