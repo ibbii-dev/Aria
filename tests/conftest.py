@@ -18,6 +18,20 @@ sys.path.insert(0, str(FIXTURE_DIR))
 import build_fixtures  # noqa: E402  (needs the path above)
 
 
+@pytest.fixture(autouse=True)
+def isolated_storage(tmp_path):
+    """Point Aria's database at a throwaway file for every test.
+
+    Without this, running the suite would write notes and renames into the
+    real aria.sqlite in the project root.
+    """
+    from aria.storage import Storage, set_storage
+
+    set_storage(Storage(tmp_path / "aria-test.sqlite"))
+    yield
+    set_storage(None)
+
+
 @pytest.fixture(scope="session")
 def fixture_binaries() -> dict[str, Path]:
     """Build pwcheck.exe and tinylib.dll, returning their paths."""
