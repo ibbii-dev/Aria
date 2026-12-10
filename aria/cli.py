@@ -269,6 +269,10 @@ def info(
             )
         console.print()
         console.print(export_table)
+        # Without this, a DLL with 1636 exports shows 300 rows under a header
+        # saying 1636, with nothing to explain the gap.
+        if exports.get("truncated_note"):
+            console.print(f"[dim]{exports['truncated_note']}[/dim]")
 
     # --- strings ---
     _print_strings(path, strings, min_len, filter)
