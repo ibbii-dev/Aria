@@ -32,6 +32,15 @@
 
 * { box-sizing: border-box; }
 
+/* The `hidden` attribute must win.
+ *
+ * Browsers implement `hidden` as a UA rule of `display: none`, and ANY author
+ * rule that sets `display` beats it. Both `.launch` and `.workbench` set
+ * `display: grid`, so `element.hidden = true` did nothing: opening a file
+ * left the launch screen in place and drew the workbench underneath it,
+ * reachable only by scrolling. */
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   height: 100%;
