@@ -46,6 +46,9 @@ class TestSchemas:
             "list_imports",
             "list_exports",
             "find_strings",
+            "read_notes",
+            "save_note",
+            "rename_function",
         }
 
     def test_tool_order_is_stable(self):
@@ -64,6 +67,9 @@ class TestSchemas:
             "list_imports",
             "list_exports",
             "find_strings",
+            "read_notes",
+            "save_note",
+            "rename_function",
         ]
 
     def test_tools_carry_a_description_for_claude(self):

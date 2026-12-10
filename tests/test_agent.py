@@ -112,8 +112,12 @@ class TestToolCalls:
     def test_tools_are_passed_to_the_runner(self, open_session):
         client = FakeClient([text_message("ok")])
         run_agent("go", client=client)
+        from aria.tools.claude_tools import CLAUDE_TOOLS
+
         kwargs = client.beta.messages.last_kwargs
-        assert len(kwargs["tools"]) == 5
+        # Compared against the list itself, so adding a tool cannot leave
+        # this test quietly asserting a stale number.
+        assert len(kwargs["tools"]) == len(CLAUDE_TOOLS)
 
     def test_request_settings_match_the_plan(self, open_session):
         client = FakeClient([text_message("ok")])

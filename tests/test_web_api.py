@@ -76,6 +76,10 @@ class TestAuth:
             ("GET", "/api/session/x/strings"),
             ("POST", "/api/session/x/chat"),
             ("DELETE", "/api/session/x"),
+            ("GET", "/api/session/x/notes"),
+            ("POST", "/api/session/x/notes"),
+            ("DELETE", "/api/session/x/notes/1"),
+            ("GET", "/api/session/x/history"),
         ]
         for method, path in routes:
             response = client.request(method, path, json={})
@@ -309,6 +313,76 @@ class TestChatStream:
         done = self._events(response)[-1]
         assert done["refused"] is True
         assert "cyber" in done["display_text"]
+
+
+class TestNotesRoutes:
+    def test_a_new_file_has_nothing_remembered(self, open_client):
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/notes", headers=open_client.tok
+        ).json()
+        assert body["notes"] == []
+        assert body["summary"] == {"notes": 0, "renames": 0, "messages": 0}
+
+    def test_saving_and_reading_a_note(self, open_client):
+        saved = open_client.post(
+            f"/api/session/{open_client.session_id}/notes",
+            json={"text": "checks a password", "address": "0x140001060"},
+            headers=open_client.tok,
+        ).json()
+        assert saved["saved"] is True
+
+        body = open_client.get(
+            f"/api/session/{open_client.session_id}/notes", headers=open_client.tok
+        ).json()
+        assert body["notes"][0]["text"] == "checks a password"
+        assert body["summary"]["notes"] == 1
+
+    def test_an_empty_note_is_rejected(self, open_client):
+        response = open_client.post(
+            f"/api/session/{open_client.session_id}/notes",
+            json={"text": "   "},
+            headers=open_client.tok,
+        )
+        assert response.status_code == 400
+
+    def test_deleting_a_note(self, open_client):
+        note_id = open_client.post(
+            f"/api/session/{open_client.session_id}/notes",
+            json={"text": "temporary"},
+            headers=open_client.tok,
+        ).json()["note_id"]
+        body = open_client.delete(
+            f"/api/session/{open_client.session_id}/notes/{note_id}",
+            headers=open_client.tok,
+        ).json()
+        assert body["deleted"] is True
+
+    def test_chat_is_remembered_for_the_next_run(self, pwcheck_exe):
+        """The app must resume the conversation, not start over."""
+        from aria.agent import AgentResult
+
+        def fake_runner(message, history=None, on_tool=None, on_text=None, **kwargs):
+            return AgentResult(text="It is a password checker.")
+
+        client = TestClient(create_app(TOKEN, agent_runner=fake_runner))
+        session_id = client.post(
+            "/api/session", json={"path": str(pwcheck_exe)},
+            headers={"X-Aria-Token": TOKEN},
+        ).json()["session_id"]
+
+        client.post(
+            f"/api/session/{session_id}/chat",
+            json={"message": "what is it?", "history": []},
+            headers={"X-Aria-Token": TOKEN},
+        )
+
+        history = client.get(
+            f"/api/session/{session_id}/history", headers={"X-Aria-Token": TOKEN}
+        ).json()["messages"]
+        assert history == [
+            {"role": "user", "content": "what is it?"},
+            {"role": "assistant", "content": "It is a password checker."},
+        ]
 
 
 class TestStaticApp:
