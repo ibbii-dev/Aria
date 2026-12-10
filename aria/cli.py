@@ -448,6 +448,85 @@ def chat(
 
 
 # ---------------------------------------------------------------------------
+# aria web
+# ---------------------------------------------------------------------------
+@app.command()
+def web(
+    host: Annotated[
+        str | None,
+        typer.Option("--host", help="Address to bind. Use 0.0.0.0 to reach it from your phone."),
+    ] = None,
+    port: Annotated[int | None, typer.Option("--port", help="Port to listen on.")] = None,
+    no_token: Annotated[
+        bool, typer.Option("--no-token", help="Disable the access token. Localhost only.")
+    ] = False,
+) -> None:
+    """Serve Aria's web app, which installs to a phone's home screen.
+
+    Binds to localhost by default. To use it from your phone, pass
+    --host 0.0.0.0 and open the printed address on the same Wi-Fi.
+    """
+    import socket
+
+    import uvicorn
+
+    from aria.web.api import create_app, generate_token
+
+    bind_host = host or settings.web_host
+    bind_port = port or settings.web_port
+    is_local = bind_host in {"127.0.0.1", "localhost", "::1"}
+
+    if no_token and not is_local:
+        _fail(
+            "--no-token is only allowed on localhost. Without a token, anything "
+            "on your network could read files on this PC through Aria."
+        )
+
+    token = None if no_token else generate_token()
+
+    # The address to actually type on a phone - not 0.0.0.0, which means
+    # "every interface" and is not a destination.
+    display_host = bind_host
+    if bind_host in {"0.0.0.0", "::"}:
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.connect(("8.8.8.8", 80))  # no packets sent; just picks a route
+            display_host = probe.getsockname()[0]
+            probe.close()
+        except OSError:
+            display_host = "<this-pc-ip>"
+
+    url = f"http://{display_host}:{bind_port}/"
+    if token:
+        url += f"?token={token}"
+
+    console.print()
+    console.print(Panel(
+        f"[bold]{url}[/bold]\n\n"
+        + (
+            "Open that link on your phone (same Wi-Fi), then use your browser's\n"
+            "[bold]Add to Home Screen[/bold] to install Aria as an app."
+            if not is_local
+            else "Open that link in your browser."
+        ),
+        title="Aria is serving",
+        border_style="blue",
+        title_align="left",
+    ))
+
+    if not is_local:
+        console.print(
+            "[yellow]Note:[/yellow] Aria reads files on this PC and serves them over "
+            "this address.\nThe token in the link is the only thing protecting them. "
+            "Treat it as a password,\nand stop the server when you are done.\n"
+        )
+    if no_token:
+        console.print("[yellow]Running without a token (localhost only).[/yellow]\n")
+
+    uvicorn.run(create_app(token), host=bind_host, port=bind_port, log_level="warning")
+
+
+# ---------------------------------------------------------------------------
 # aria effort  (a convenience for trying effort levels)
 # ---------------------------------------------------------------------------
 @app.command()
