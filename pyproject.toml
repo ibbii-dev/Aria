@@ -41,3 +41,8 @@ include = ["aria*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    # Slow: starts a JVM and runs Ghidra analysis. Skipped automatically when
+    # Ghidra is not installed. Run only these with: pytest -m ghidra
+    "ghidra: needs a Ghidra installation",
+]
