@@ -33,6 +33,7 @@ from aria.config import settings
 from aria.session import Session, reset_active, set_active
 from aria.storage import get_storage
 from aria.tools import file_info, find_strings, list_exports, list_imports, pe_headers
+from aria.tools.disasm import disassemble
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -187,6 +188,12 @@ def create_app(token: str | None = None, *, agent_runner=None) -> FastAPI:
             limit=limit,
             encoding=encoding,
         )
+
+    @app.get("/api/session/{session_id}/disasm", dependencies=guarded)
+    def session_disasm(
+        session_id: str, address: str, count: int = 40
+    ) -> dict[str, Any]:
+        return disassemble(store.get(session_id).path, address, count=count)
 
     # ----- memory -----------------------------------------------------------
     @app.get("/api/session/{session_id}/notes", dependencies=guarded)
